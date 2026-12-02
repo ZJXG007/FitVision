@@ -1,0 +1,80 @@
+# FitVision C 后端对接草案 v1
+
+状态：供 B、D 在本文件的 PR 中确认。A 的格式以 `docs/pose-interface.md` 为准；B 的实际函数签名和输出格式收到后再定稿。
+
+## REST API
+
+基础路径 `/api`，JSON 请求与响应。错误统一为 `{"error":{"code":"VALIDATION_ERROR","message":"说明"}}`，不存在时返回 404。时间为 Unix 毫秒；动作类型暂定 `squat`、`pushup`、`lunge`。
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| POST | `/api/users` | 新增用户 |
+| GET / PUT | `/api/users/{id}` | 查询／修改用户 |
+| POST | `/api/plans` | 新增计划和目标 |
+| GET | `/api/plans?user_id={id}` | 查询计划 |
+| PUT / DELETE | `/api/plans/{id}` | 修改／删除计划 |
+| POST | `/api/sessions` | 保存已结束训练；同一 `training_id` 重试只产生一条记录 |
+| GET | `/api/sessions?user_id={id}` | 按开始时间倒序查询历史 |
+| GET / DELETE | `/api/sessions/{id}` | 查询／删除记录 |
+
+请求及响应示例：
+
+```http
+POST /api/users
+Content-Type: application/json
+
+{"name":"小李","age":21,"height_cm":170,"weight_kg":65}
+```
+
+```json
+{"id":1,"name":"小李","age":21,"height_cm":170,"weight_kg":65}
+```
+
+```http
+POST /api/plans
+Content-Type: application/json
+
+{"user_id":1,"exercise":"squat","target_reps":20,"target_score":80}
+```
+
+```json
+{"id":1,"user_id":1,"exercise":"squat","target_reps":20,"target_score":80}
+```
+
+```http
+POST /api/sessions
+Content-Type: application/json
+
+{"training_id":"run-001","user_id":1,"exercise":"squat","started_at":1733100000000,"ended_at":1733100060000,"reps":20,"score":86,"tips":["下蹲时保持背部挺直"]}
+```
+
+```json
+{"id":12,"training_id":"run-001","user_id":1,"exercise":"squat","started_at":1733100000000,"ended_at":1733100060000,"reps":20,"score":86,"tips":["下蹲时保持背部挺直"]}
+```
+
+## WebSocket 协议草案
+
+路径 `/ws/training`。D 发送 `start`（带 `user_id`、`exercise`）、`pause`、`resume`、`end`；C 返回 `state`、`training_update`、`training_ended` 或 `error`。**当前后端尚未实现此 WebSocket 路由。**
+
+```json
+{"type":"start","user_id":1,"exercise":"squat"}
+```
+
+```json
+{"type":"training_update","training_id":"run-001","frame_id":42,"timestamp":1733100000000,"pose":{"detected":true,"body_complete":true,"frame_width":640,"frame_height":480,"landmarks":{"left_shoulder":{"x":0.4,"y":0.3,"z":-0.1,"visibility":0.98,"valid":true}}},"analysis":{"exercise":"squat","phase":"down","count":3,"score":85,"tips":["保持背部挺直"]}}
+```
+
+上例的 `landmarks` 仅展示一个点；检测到人体时应按 A 的接口提供完整 33 点。`count` 是暂定次数键名，请 B 确认。`frame_id` 在一次训练中从 1 递增；画面帧与姿态消息使用同一个 `training_id`、`frame_id`、`timestamp` 对齐。
+
+## 首轮画面方案
+
+C 独占摄像头，调用 `vision.main.pose_frames()`。A 返回未镜像的 BGR 帧；首轮建议 C 对同一帧编码 JPEG，并向 D 传画面，同时发送该帧的姿态和 B 的分析结果。D 按原始未镜像坐标绘制骨骼。**JPEG 的具体传输方式（独立视频流或 WebSocket 二进制帧）须与 D 确认后实现**，避免前后端同时占用摄像头。
+
+## 训练结束与异常断开
+
+正常结束时，C 先停止取帧并释放摄像头，再用唯一 `training_id` 保存一条汇总记录，返回 `session_id`。相同 `training_id` 的重试返回已有记录。首轮建议意外断开时结束采集、释放摄像头并标记为中断，**不自动保存为完整训练**；是否保留部分成绩请 D 和组长确认。
+
+## 请 B、D 在 PR 回复
+
+- B：分析函数的调用方式、每次新训练重置计数的方法、一条真实 JSON、`count` 和 `phase` 字段是否采用以上格式。
+- D：上述 REST 字段是否足够；JPEG 传输方式；帧编号、未镜像显示和骨骼叠加；开始、暂停、恢复、结束的交互；断开后是否保留部分成绩。
