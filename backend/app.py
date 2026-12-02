@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 
 from flask import Flask, g, jsonify, request
+from flask_sock import Sock
 
 
 SCHEMA = """
@@ -50,6 +51,26 @@ def create_app(database=None):
     def fail(message, status=400):
         return jsonify(error={"code": "VALIDATION_ERROR" if status == 400 else "NOT_FOUND", "message": message}), status
 
+    @app.errorhandler(sqlite3.IntegrityError)
+    def integrity_error(_error):
+        return jsonify(error={"code": "CONFLICT", "message": "数据约束冲突"}), 409
+
+    @app.errorhandler(sqlite3.Error)
+    def database_error(_error):
+        return jsonify(error={"code": "DATABASE_ERROR", "message": "数据库操作失败"}), 500
+
+    def positive_int(value):
+        return type(value) is int and value > 0
+
+    def optional_number(value, low=0, high=None):
+        return value is None or (type(value) in (int, float) and low <= value and (high is None or value <= high))
+
+    def valid_user(data):
+        return ("name" not in data or isinstance(data["name"], str) and bool(data["name"].strip())) and ("age" not in data or data["age"] is None or type(data["age"]) is int and 1 <= data["age"] <= 120) and all(optional_number(data.get(k)) for k in ("height_cm", "weight_kg"))
+
+    def valid_plan(data):
+        return ("exercise" not in data or data["exercise"] in EXERCISES) and ("target_reps" not in data or positive_int(data["target_reps"])) and optional_number(data.get("target_score"), 0, 100)
+
     def payload(required):
         data = request.get_json(silent=True)
         if not isinstance(data, dict) or any(key not in data for key in required):
@@ -71,6 +92,8 @@ def create_app(database=None):
         data = payload(())
         if data is None or not data or set(data) - set(allowed):
             return fail("请求字段无效")
+        if table == "users" and not valid_user(data) or table == "plans" and not valid_plan(data):
+            return fail("请求字段值无效")
         if get(table, item_id) is None:
             return fail("记录不存在", 404)
         fields = list(data)
@@ -81,7 +104,7 @@ def create_app(database=None):
     @app.post("/api/users")
     def create_user():
         data = payload(("name",))
-        if data is None or not isinstance(data["name"], str) or not data["name"].strip():
+        if data is None or not valid_user(data):
             return fail("name 必须为非空字符串")
         item_id = insert("users", ("name", "age", "height_cm", "weight_kg"), data)
         return jsonify(get("users", item_id)), 201
@@ -98,7 +121,7 @@ def create_app(database=None):
     @app.post("/api/plans")
     def create_plan():
         data = payload(("user_id", "exercise", "target_reps"))
-        if data is None or data["exercise"] not in EXERCISES or not isinstance(data["target_reps"], int) or data["target_reps"] < 1:
+        if data is None or not positive_int(data["user_id"]) or not valid_plan(data):
             return fail("计划参数无效")
         if get("users", data["user_id"]) is None:
             return fail("用户不存在", 404)
@@ -128,13 +151,16 @@ def create_app(database=None):
     def create_session():
         import json
         data = payload(("training_id", "user_id", "exercise", "started_at", "ended_at", "reps"))
-        if data is None or not isinstance(data["training_id"], str) or not data["training_id"] or data["exercise"] not in EXERCISES or type(data["reps"]) is not int or data["reps"] < 0 or not all(type(data[k]) is int for k in ("started_at", "ended_at")) or data["ended_at"] < data["started_at"] or not isinstance(data.get("tips", []), list):
+        if data is None or not isinstance(data["training_id"], str) or not data["training_id"] or not positive_int(data["user_id"]) or data["exercise"] not in EXERCISES or type(data["reps"]) is not int or data["reps"] < 0 or not all(type(data[k]) is int for k in ("started_at", "ended_at")) or data["ended_at"] < data["started_at"] or not optional_number(data.get("score"), 0, 100) or not isinstance(data.get("tips", []), list) or not all(isinstance(tip, str) for tip in data.get("tips", [])):
             return fail("训练记录参数无效")
         if get("users", data["user_id"]) is None:
             return fail("用户不存在", 404)
         existing = db().execute("SELECT id FROM sessions WHERE training_id = ?", (data["training_id"],)).fetchone()
         if existing:
-            return jsonify(session(existing["id"])), 200
+            old = session(existing["id"])
+            if any(old[key] != data.get(key) for key in ("user_id", "exercise", "started_at", "ended_at", "reps", "score")) or old["tips"] != data.get("tips", []):
+                return jsonify(error={"code": "CONFLICT", "message": "training_id 已用于其他训练数据"}), 409
+            return jsonify(old), 200
         data["tips"] = json.dumps(data.get("tips", []), ensure_ascii=False)
         item_id = insert("sessions", ("training_id", "user_id", "exercise", "started_at", "ended_at", "reps", "score", "tips"), data)
         return jsonify(session(item_id)), 201
@@ -167,8 +193,15 @@ def create_app(database=None):
         db().commit()
         return "", 204
 
+    sock = Sock(app)
+
+    @sock.route("/ws/training")
+    def training_socket(ws):
+        from backend.training_ws import handle_training_socket
+        handle_training_socket(ws, app)
+
     return app
 
 
 if __name__ == "__main__":
-    create_app().run(debug=True)
+    create_app().run()

@@ -31,6 +31,19 @@ class BackendApiTest(unittest.TestCase):
             self.assertEqual(len(history.json), 1)
             self.assertEqual(history.json[0]["reps"], 5)
             self.assertEqual(history.json[0]["tips"], ["保持背部挺直"])
+            self.assertEqual(client.post("/api/sessions", json={**record, "reps": 6}).status_code, 409)
+            self.assertEqual(client.post("/api/plans", json={"user_id": user_id, "exercise": "squat", "target_reps": 10}).status_code, 201)
+            self.assertEqual(len(client.get(f"/api/plans?user_id={user_id}").json), 1)
+            self.assertEqual(client.delete(f"/api/sessions/{first.json['id']}").status_code, 204)
+            self.assertEqual(client.get(f"/api/sessions?user_id={user_id}").json, [])
+
+    def test_validation_returns_json_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client = create_app(Path(directory) / "test.db").test_client()
+            self.assertEqual(client.post("/api/users", json={"name": ""}).status_code, 400)
+            self.assertEqual(client.post("/api/users", json={"name": "甲", "age": -2}).status_code, 400)
+            self.assertEqual(client.post("/api/plans", json={"user_id": 999, "exercise": "squat", "target_reps": 2}).status_code, 404)
+            self.assertEqual(client.get("/api/sessions?user_id=x").json["error"]["code"], "VALIDATION_ERROR")
 
 
 if __name__ == "__main__":

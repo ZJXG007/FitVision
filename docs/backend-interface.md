@@ -54,21 +54,21 @@ Content-Type: application/json
 
 ## WebSocket 协议草案
 
-路径 `/ws/training`。D 发送 `start`（带 `user_id`、`exercise`）、`pause`、`resume`、`end`；C 返回 `state`、`training_update`、`training_ended` 或 `error`。**当前后端尚未实现此 WebSocket 路由。**
+路径 `/ws/training`。D 发送 `start`（带 `user_id`、`exercise`）、`pause`、`resume`、`end`；C 返回 `state`、`training_update`、`training_ended` 或 `error`。此路由已实现，实际 B 代码进入仓库后需做摄像头联调。
 
 ```json
 {"type":"start","user_id":1,"exercise":"squat"}
 ```
 
 ```json
-{"type":"training_update","training_id":"run-001","frame_id":42,"timestamp":1733100000000,"pose":{"detected":true,"body_complete":true,"frame_width":640,"frame_height":480,"landmarks":{"left_shoulder":{"x":0.4,"y":0.3,"z":-0.1,"visibility":0.98,"valid":true}}},"analysis":{"exercise":"squat","phase":"down","count":3,"score":85,"tips":["保持背部挺直"]}}
+{"type":"training_update","training_id":"run-001","frame_id":42,"timestamp":1733100000000,"image_jpeg_base64":"/9j/4AAQ...","pose":{"detected":true,"body_complete":true,"frame_width":640,"frame_height":480,"landmarks":{"left_shoulder":{"x":0.4,"y":0.3,"z":-0.1,"visibility":0.98,"valid":true}}},"analysis":{"exercise":"squat","phase":"down","count":3,"score":85,"tips":["保持背部挺直"]}}
 ```
 
-上例的 `landmarks` 仅展示一个点；检测到人体时应按 A 的接口提供完整 33 点。`count` 是暂定次数键名，请 B 确认。`frame_id` 在一次训练中从 1 递增；画面帧与姿态消息使用同一个 `training_id`、`frame_id`、`timestamp` 对齐。
+上例的 `landmarks` 仅展示一个点；检测到人体时应按 A 的接口提供完整 33 点。B 已确认次数键为 `count`，其完整 `analysis` 原样转发。`frame_id` 和 `timestamp` 取自 B，画面和姿态在同一消息中对齐。`image_jpeg_base64` 是 JPEG 字节的 Base64 字符串，示例已省略其余内容。
 
 ## 首轮画面方案
 
-C 独占摄像头，调用 `vision.main.pose_frames()`。A 返回未镜像的 BGR 帧；首轮建议 C 对同一帧编码 JPEG，并向 D 传画面，同时发送该帧的姿态和 B 的分析结果。D 按原始未镜像坐标绘制骨骼。**JPEG 的具体传输方式（独立视频流或 WebSocket 二进制帧）须与 D 确认后实现**，避免前后端同时占用摄像头。
+C 独占摄像头，调用 `vision.main.pose_frames()`。A 返回未镜像的 BGR 帧；C 将同一帧编码为 JPEG Base64，放在 `training_update.image_jpeg_base64` 中。D 解码显示画面，按原始未镜像坐标绘制骨骼。此方案便于首轮联调；大尺寸画面或高帧率下需要评估传输开销。
 
 ## 训练结束与异常断开
 
@@ -77,7 +77,7 @@ C 独占摄像头，调用 `vision.main.pose_frames()`。A 返回未镜像的 BG
 ## 请 B、D 在 PR 回复
 
 - B：分析函数的调用方式、每次新训练重置计数的方法、一条真实 JSON、`count` 和 `phase` 字段是否采用以上格式。
-- D：上述 REST 字段是否足够；JPEG 传输方式；帧编号、未镜像显示和骨骼叠加；开始、暂停、恢复、结束的交互；断开后是否保留部分成绩。
+- D：上述 REST 字段是否足够；确认 JPEG Base64 同消息传输、未镜像显示和骨骼叠加；开始、暂停、恢复、结束的交互；断开后是否保留部分成绩。
 
 ## B 模块已确认的调用约定（2026-12-02）
 每次 start 新建 ExerciseAnalyzer(exercise)；逐帧调用 analyze(pose)，直接转发完整 analysis。暂停和恢复分别调用 pause()/resume()。frame_id、timestamp 直接取 B 的输出；次数统一用 count。结束时调用 build_session_payload(training_id, user_id, started_at, ended_at)，将其结果保存到 /api/sessions。同一 training_id 重试仍只保存一条记录。意外断开释放摄像头，首轮不保存为完整训练。B 代码尚未进入本分支，接入测试使用模拟分析器。
