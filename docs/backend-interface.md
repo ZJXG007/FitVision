@@ -78,3 +78,6 @@ C 独占摄像头，调用 `vision.main.pose_frames()`。A 返回未镜像的 BG
 
 - B：分析函数的调用方式、每次新训练重置计数的方法、一条真实 JSON、`count` 和 `phase` 字段是否采用以上格式。
 - D：上述 REST 字段是否足够；JPEG 传输方式；帧编号、未镜像显示和骨骼叠加；开始、暂停、恢复、结束的交互；断开后是否保留部分成绩。
+
+## B 模块已确认的调用约定（2026-12-02）
+每次 start 新建 ExerciseAnalyzer(exercise)；逐帧调用 analyze(pose)，直接转发完整 analysis。暂停和恢复分别调用 pause()/resume()。frame_id、timestamp 直接取 B 的输出；次数统一用 count。结束时调用 build_session_payload(training_id, user_id, started_at, ended_at)，将其结果保存到 /api/sessions。同一 training_id 重试仍只保存一条记录。意外断开释放摄像头，首轮不保存为完整训练。B 代码尚未进入本分支，接入测试使用模拟分析器。
