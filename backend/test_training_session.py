@@ -1,4 +1,11 @@
 import unittest
+import tempfile
+from pathlib import Path
+
+try:
+    from backend.app import create_app
+except ModuleNotFoundError:
+    from backend_app import create_app
 
 try:
     from backend.training_session import TrainingSession
@@ -40,6 +47,32 @@ class Analyzer:
 
 
 class TrainingSessionTest(unittest.TestCase):
+    def test_failed_first_save_retries_same_payload_and_creates_one_history_row(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = create_app(Path(directory) / "test.db")
+            client = app.test_client()
+            user_id = client.post("/api/users", json={"name": "测试"}).json["id"]
+            attempts = []
+
+            def save(payload):
+                attempts.append(payload.copy())
+                if len(attempts) == 1:
+                    raise ValueError("模拟首次保存失败")
+                response = client.post("/api/sessions", json=payload)
+                self.assertEqual(response.status_code, 201)
+                return response.json
+
+            session = TrainingSession(user_id, "squat", Analyzer, Frames, save, lambda frame, message: None)
+            session.next_frame()
+            with self.assertRaisesRegex(ValueError, "模拟首次保存失败"):
+                session.end()
+            self.assertTrue(session.frames.closed)
+            saved = session.end()
+            self.assertEqual(attempts[0], attempts[1])
+            self.assertEqual(attempts[0]["training_id"], session.training_id)
+            self.assertEqual(saved["training_id"], session.training_id)
+            self.assertEqual(len(client.get(f"/api/sessions?user_id={user_id}").json), 1)
+
     def test_lifecycle_and_single_save(self):
         saved, sent = [], []
         session = TrainingSession(1, "squat", Analyzer, Frames, lambda p: saved.append(p) or {"id": 7}, lambda f, m: sent.append(m))

@@ -1,5 +1,6 @@
 """Training lifecycle independent of camera, analyzer, and WebSocket implementations."""
 import uuid
+from copy import deepcopy
 
 
 class TrainingSession:
@@ -17,6 +18,7 @@ class TrainingSession:
         self.started_at = None
         self.ended_at = None
         self.saved = None
+        self.pending_payload = None
 
     def next_frame(self):
         if self.state != "running":
@@ -49,17 +51,19 @@ class TrainingSession:
     def end(self):
         if self.saved is not None:
             return self.saved
-        if self.state not in {"running", "paused"}:
-            raise ValueError("训练已结束")
-        if self.started_at is None:
-            raise ValueError("尚无有效训练帧，无法保存")
-        self.frames.close()
+        if self.pending_payload is None:
+            if self.state not in {"running", "paused"}:
+                raise ValueError("训练已结束")
+            if self.started_at is None:
+                raise ValueError("尚无有效训练帧，无法保存")
+            self.frames.close()
+            self.state = "save_pending"
+            self.pending_payload = self.analyzer.build_session_payload(
+                training_id=self.training_id, user_id=self.user_id,
+                started_at=self.started_at, ended_at=self.ended_at,
+            )
+        self.saved = self.save(deepcopy(self.pending_payload))
         self.state = "ended"
-        payload = self.analyzer.build_session_payload(
-            training_id=self.training_id, user_id=self.user_id,
-            started_at=self.started_at, ended_at=self.ended_at,
-        )
-        self.saved = self.save(payload)
         return self.saved
 
     def disconnect(self):
