@@ -60,11 +60,21 @@ Content-Type: application/json
 {"type":"start","user_id":1,"exercise":"squat"}
 ```
 
+启动成功后，C 先返回 `{"type":"state","state":"running","training_id":"run-001"}`。暂停与恢复分别发送 `{"type":"pause"}`、`{"type":"resume"}`，收到的 `state` 分别为 `paused`、`running`。结束发送 `{"type":"end"}`。
+
 ```json
 {"type":"training_update","training_id":"run-001","frame_id":42,"timestamp":1733100000000,"image_jpeg_base64":"/9j/4AAQ...","pose":{"detected":true,"body_complete":true,"frame_width":640,"frame_height":480,"landmarks":{"left_shoulder":{"x":0.4,"y":0.3,"z":-0.1,"visibility":0.98,"valid":true}}},"analysis":{"exercise":"squat","phase":"down","count":3,"score":85,"tips":["保持背部挺直"]}}
 ```
 
 上例的 `landmarks` 仅展示一个点；检测到人体时应按 A 的接口提供完整 33 点。B 已确认次数键为 `count`，其完整 `analysis` 原样转发。`frame_id` 和 `timestamp` 取自 B，画面和姿态在同一消息中对齐。`image_jpeg_base64` 是 JPEG 字节的 Base64 字符串，示例已省略其余内容。
+
+实际结束响应包含完整的数据库记录，格式如下。D 可用 `session.id` 跳转结果页，并用 `GET /api/sessions/{id}` 或历史列表再次读取。
+
+```json
+{"type":"training_ended","training_id":"run-001","session":{"id":12,"training_id":"run-001","user_id":1,"exercise":"squat","started_at":1733100000000,"ended_at":1733100060000,"reps":20,"score":86,"tips":["保持背部挺直"]}}
+```
+
+启动命令已在 Windows PowerShell 验证：仓库根目录运行 `python -m pip install -r requirements.txt`、`python -m backend.app`，服务监听 `127.0.0.1:5000`。本机 `POST /api/users` 返回 201。真实训练还要求 B 将 `analysis/` 按目录提交到仓库，并安装摄像头所需依赖。
 
 ## 首轮画面方案
 
@@ -72,7 +82,7 @@ C 独占摄像头，调用 `vision.main.pose_frames()`。A 返回未镜像的 BG
 
 ## 训练结束与异常断开
 
-正常结束时，C 先停止取帧并释放摄像头，再用唯一 `training_id` 保存一条汇总记录，返回 `session_id`。如果首次保存失败，C 缓存原始 payload，保持连接并返回 `TRAINING_ERROR`；D 可再次发送 `{"type":"end"}`，C 使用同一个 `training_id` 和完全相同的 payload 重试，不重新分析帧。相同 `training_id` 的成功重试只产生一条记录。意外断开时释放摄像头，**不自动保存为完整训练**；是否保留部分成绩请 D 和组长确认。
+正常结束时，C 先停止取帧并释放摄像头，再用唯一 `training_id` 保存一条汇总记录，在 `training_ended.session.id` 返回记录 ID。如果首次保存失败，C 缓存原始 payload，保持连接并返回 `TRAINING_ERROR`；D 可再次发送 `{"type":"end"}`，C 使用同一个 `training_id` 和完全相同的 payload 重试，不重新分析帧。相同 `training_id` 的成功重试只产生一条记录。意外断开时释放摄像头，**不自动保存为完整训练**；是否保留部分成绩请 D 和组长确认。
 
 ## 请 B、D 在 PR 回复
 
