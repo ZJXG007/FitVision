@@ -19,3 +19,6 @@ py -3.11 -m venv "$env:USERPROFILE\fitvision-venv"
 - [A → B 姿态接口](docs/pose-interface.md)
 - [视觉模块测试记录](docs/vision-test-report.md)
 - [小组联调与提交清单](docs/submission.md)
+
+- [B 模块运行与演示](docs/algorithm-readme.md)
+- [B 模块交付清单](docs/algorithm-submission.md)
