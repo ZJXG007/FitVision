@@ -33,7 +33,7 @@ class Frames:
 
     def __next__(self):
         self.index += 1
-        return b"jpeg", {"timestamp": self.index, "landmarks": {}}
+        return b"jpeg", {"timestamp": self.index, "landmarks": {"left_shoulder": {"x": 0.4, "y": 0.3, "z": -0.1, "visibility": 0.98, "valid": True}}}
 
     def close(self):
         self.closed = True
@@ -71,12 +71,17 @@ class TrainingWebSocketTest(unittest.TestCase):
             self.assertEqual(len(updates), 4)
             self.assertEqual(updates[0]["frame_id"], updates[0]["analysis"]["frame_id"])
             self.assertEqual(updates[0]["image_jpeg_base64"], "anBlZw==")
+            self.assertTrue(updates[0]["pose"]["landmarks"]["left_shoulder"]["valid"])
+            self.assertEqual(updates[0]["analysis"]["count"], 1)
             paused_index = next(i for i, m in enumerate(socket.messages) if m.get("state") == "paused")
             resumed_index = next(i for i, m in enumerate(socket.messages) if i > paused_index and m.get("state") == "running")
             self.assertFalse(any(m["type"] == "training_update" for m in socket.messages[paused_index + 1:resumed_index]))
             self.assertEqual(len(ended), 1)
             self.assertEqual(ended[0]["session"]["reps"], 4)
-            self.assertEqual(len(app.test_client().get("/api/sessions?user_id=1").json), 1)
+            history = app.test_client().get("/api/sessions?user_id=1").json
+            self.assertEqual(len(history), 1)
+            self.assertEqual(history[0]["id"], ended[0]["session"]["id"])
+            self.assertEqual(app.test_client().get(f"/api/sessions/{ended[0]['session']['id']}").json["reps"], 4)
             self.assertTrue(frames.closed)
 
 
