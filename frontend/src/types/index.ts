@@ -128,6 +128,9 @@ export interface TrainingUpdate {
   training_id: string
   frame_id: number
   timestamp: number
+
+  image_jpeg_base64: string
+
   pose: PoseData
   analysis: TrainingData
 }
@@ -148,10 +151,8 @@ export type TrainingCommand =
 
 export interface TrainingEnded {
   type: 'training_ended'
-  session_id: number
-  reps: number
-  score: number
-  report?: TrainingReport
+  training_id: string
+  session: TrainingRecord
 }
 
 // ==================== WebSocket 错误消息 ====================

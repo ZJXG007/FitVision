@@ -75,7 +75,8 @@ export const mockUpdate: TrainingUpdate = {
   frame_id: mockTraining.frame_id,
   timestamp: mockTraining.timestamp,
   pose: mockPose,
-  analysis: mockTraining
+  analysis: mockTraining,
+  image_jpeg_base64: ''
 }
 
 // 模拟历史训练记录

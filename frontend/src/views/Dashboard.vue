@@ -13,7 +13,7 @@ import {
 import ScoreTrend from '../components/charts/ScoreTrend.vue'
 import ExercisePie from '../components/charts/ExercisePie.vue'
 
-import { mockRecords } from '../api/mock'
+import { historyRecords } from '../stores/history'
 
 import {
   exerciseNames,
@@ -24,28 +24,46 @@ import {
 const router = useRouter()
 
 // 当前使用模拟训练记录
-const records = mockRecords
+const records = historyRecords
 
 // 统计数据
-const totalSessions = computed(() => records.length)
+
+const totalSessions = computed(() =>
+  records.value.length
+)
 
 const totalReps = computed(() =>
-  records.reduce((sum, item) => sum + item.reps, 0)
+  records.value.reduce(
+    (sum, record) => sum + record.reps,
+    0
+  )
 )
 
 const averageScore = computed(() => {
-  if (records.length === 0) return '0.0'
+  if (records.value.length === 0) {
+    return '0.0'
+  }
 
-  const sum = records.reduce(
-    (total, item) => total + item.score,
+  const total = records.value.reduce(
+    (sum, record) => sum + record.score,
     0
   )
 
-  return (sum / records.length).toFixed(1)
+  return (total / records.value.length).toFixed(1)
 })
 
 const highestScore = computed(() =>
-  Math.max(0, ...records.map(item => item.score))
+  records.value.length > 0
+    ? Math.max(
+        ...records.value.map(record => record.score)
+      )
+    : 0
+)
+
+const recentRecords = computed(() =>
+  [...records.value]
+    .sort((a, b) => b.started_at - a.started_at)
+    .slice(0, 5)
 )
 
 // 统计卡片
@@ -79,13 +97,6 @@ const statistics = computed(() => [
     color: '#fbbf24'
   }
 ])
-
-// 最近五条训练记录
-const recentRecords = computed(() =>
-  [...records]
-    .sort((a, b) => b.started_at - a.started_at)
-    .slice(0, 5)
-)
 </script>
 
 <template>
