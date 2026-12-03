@@ -6,6 +6,8 @@
 
 基础路径 `/api`，JSON 请求与响应。错误统一为 `{"error":{"code":"VALIDATION_ERROR","message":"说明"}}`，不存在时返回 404。时间为 Unix 毫秒；动作类型暂定 `squat`、`pushup`、`lunge`。
 
+开发环境允许 Vite 默认地址 `http://localhost:5173` 和 `http://127.0.0.1:5173` 跨域访问 `/api/*`。D 若使用其他端口，应先告知 C；WebSocket 直接连接 `ws://127.0.0.1:5000/ws/training`。
+
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
 | POST | `/api/users` | 新增用户 |

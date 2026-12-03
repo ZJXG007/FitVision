@@ -45,6 +45,18 @@ class BackendApiTest(unittest.TestCase):
             self.assertEqual(client.post("/api/plans", json={"user_id": 999, "exercise": "squat", "target_reps": 2}).status_code, 404)
             self.assertEqual(client.get("/api/sessions?user_id=x").json["error"]["code"], "VALIDATION_ERROR")
 
+    def test_vite_dev_server_can_call_rest_api(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client = create_app(Path(directory) / "test.db").test_client()
+            headers = {"Origin": "http://localhost:5173", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type"}
+            preflight = client.options("/api/users", headers=headers)
+            self.assertEqual(preflight.status_code, 200)
+            self.assertEqual(preflight.headers["Access-Control-Allow-Origin"], "http://localhost:5173")
+            self.assertIn("Content-Type", preflight.headers["Access-Control-Allow-Headers"])
+            response = client.post("/api/users", json={"name": "前端用户"}, headers={"Origin": "http://localhost:5173"})
+            self.assertEqual(response.status_code, 201)
+            self.assertEqual(response.headers["Access-Control-Allow-Origin"], "http://localhost:5173")
+
 
 if __name__ == "__main__":
     unittest.main()

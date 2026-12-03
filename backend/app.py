@@ -31,6 +31,16 @@ def create_app(database=None):
     app = Flask(__name__)
     app.config["DATABASE"] = str(database or os.environ.get("FITVISION_DB") or Path(__file__).with_name("fitvision.db"))
 
+    @app.after_request
+    def allow_local_frontend(response):
+        origin = request.headers.get("Origin")
+        if origin in {"http://localhost:5173", "http://127.0.0.1:5173"} and request.path.startswith("/api/"):
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Vary"] = "Origin"
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+            response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+        return response
+
     def db():
         if "db" not in g:
             g.db = sqlite3.connect(app.config["DATABASE"])
