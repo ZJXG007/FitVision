@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed,onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   Activity,
@@ -13,7 +13,13 @@ import {
 import ScoreTrend from '../components/charts/ScoreTrend.vue'
 import ExercisePie from '../components/charts/ExercisePie.vue'
 
-import { historyRecords } from '../stores/history'
+import { 
+  historyRecords,
+  refreshRecords, 
+  historyLoading,
+  historyError
+} from '../stores/history'
+import { IS_MOCK_MODE } from '../config/runtime'
 
 import {
   exerciseNames,
@@ -97,6 +103,9 @@ const statistics = computed(() => [
     color: '#fbbf24'
   }
 ])
+onMounted(() => {
+  void refreshRecords(1)
+})
 </script>
 
 <template>
@@ -124,9 +133,36 @@ const statistics = computed(() => [
     </section>
 
     <!-- 数据来源 -->
-    <div class="data-notice">
-      当前展示模拟训练数据，尚未连接真实后端。
-    </div>
+<div class="data-notice">
+  <span v-if="IS_MOCK_MODE">
+    当前展示本地模拟训练数据。
+  </span>
+
+  <span v-else>
+    当前展示后端数据库中的训练记录。
+  </span>
+</div>
+
+<!-- 加载提示 -->
+<div v-if="historyLoading" class="card">
+  正在加载训练统计数据……
+</div>
+
+<!-- 错误提示 -->
+<div
+  v-if="historyError"
+  class="card"
+  style="color: #fca5a5"
+>
+  {{ historyError }}
+
+  <button
+    class="btn-primary"
+    @click="refreshRecords(1)"
+  >
+    重新查询
+  </button>
+</div>
 
     <!-- 统计卡片 -->
     <section class="statistics-grid">

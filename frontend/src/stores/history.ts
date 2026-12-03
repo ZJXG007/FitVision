@@ -1,12 +1,24 @@
-
 import { ref } from 'vue'
+
 import type { TrainingRecord } from '../types'
+
 import { mockRecords } from '../api/mock'
+
+import { IS_MOCK_MODE } from '../config/runtime'
+
+import {
+  getSessions,
+  deleteSession
+} from '../api/sessions'
 
 const STORAGE_KEY = 'fitvision_training_records'
 
-// 读取本地训练记录
+// 读取本地模拟记录
 function loadRecords(): TrainingRecord[] {
+  if (!IS_MOCK_MODE) {
+    return []
+  }
+
   try {
     const saved = localStorage.getItem(STORAGE_KEY)
 
@@ -27,13 +39,63 @@ function loadRecords(): TrainingRecord[] {
   }))
 }
 
-// 全局响应式历史记录
 export const historyRecords = ref<TrainingRecord[]>(
   loadRecords()
 )
 
-// 保存到本地
+export const historyLoading = ref(false)
+
+export const historyError = ref('')
+
+let requestVersion = 0
+
+// 从后端查询历史记录
+export async function refreshRecords(
+  userId = 1
+): Promise<boolean> {
+  if (IS_MOCK_MODE) {
+    return true
+  }
+
+  const version = ++requestVersion
+
+  historyLoading.value = true
+  historyError.value = ''
+
+  try {
+    const records = await getSessions(userId)
+
+    if (version !== requestVersion) {
+      return false
+    }
+
+    if (!Array.isArray(records)) {
+      throw new Error('历史记录返回格式错误')
+    }
+
+    historyRecords.value = records
+
+    return true
+  } catch (error) {
+    if (version === requestVersion) {
+      historyError.value =
+        error instanceof Error
+          ? error.message
+          : '获取历史记录失败'
+    }
+
+    return false
+  } finally {
+    if (version === requestVersion) {
+      historyLoading.value = false
+    }
+  }
+}
+
+// 保存模拟记录
 export function saveRecords(): boolean {
+  if (!IS_MOCK_MODE) return false
+
   try {
     localStorage.setItem(
       STORAGE_KEY,
@@ -43,14 +105,17 @@ export function saveRecords(): boolean {
     return true
   } catch (error) {
     console.error('保存训练记录失败：', error)
+
     return false
   }
 }
 
-// 新增训练记录，防止重复保存
+// 新增模拟记录
 export function addRecord(
   record: TrainingRecord
 ): boolean {
+  if (!IS_MOCK_MODE) return false
+
   const exists = historyRecords.value.some(
     item => item.id === record.id
   )
@@ -65,25 +130,56 @@ export function addRecord(
   return saveRecords()
 }
 
-// 删除指定记录
-export function deleteRecord(id: number) {
-  historyRecords.value =
-    historyRecords.value.filter(
-      record => record.id !== id
-    )
+// 删除记录
+export async function deleteRecord(
+  id: number
+): Promise<boolean> {
+  historyError.value = ''
 
-  return saveRecords()
+  if (IS_MOCK_MODE) {
+    historyRecords.value =
+      historyRecords.value.filter(
+        record => record.id !== id
+      )
+
+    return saveRecords()
+  }
+
+  try {
+    await deleteSession(id)
+
+    // 防止之前的查询覆盖删除后的数据
+    requestVersion++
+    historyLoading.value = false
+
+    historyRecords.value =
+      historyRecords.value.filter(
+        record => record.id !== id
+      )
+
+    return true
+  } catch (error) {
+    historyError.value =
+      error instanceof Error
+        ? error.message
+        : '删除训练记录失败'
+
+    return false
+  }
 }
 
-// 根据 ID 查找记录
+// 根据 ID 获取当前记录
 export function getRecord(id: number) {
   return historyRecords.value.find(
     record => record.id === id
   )
 }
 
-// 清空历史记录
-export function clearRecords() {
+// 清空模拟记录
+export function clearRecords(): boolean {
+  if (!IS_MOCK_MODE) return false
+
   historyRecords.value = []
+
   return saveRecords()
 }

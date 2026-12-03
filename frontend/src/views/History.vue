@@ -1,8 +1,6 @@
-
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed,onMounted} from 'vue'
 import { useRouter } from 'vue-router'
-
 import {
   History,
   Activity,
@@ -13,17 +11,18 @@ import {
   ClipboardList,
   Info
 } from 'lucide-vue-next'
-
 import type {
   ExerciseType,
   TrainingRecord
 } from '../types'
-
 import {
   historyRecords,
-  deleteRecord
+  deleteRecord,
+  refreshRecords,
+  historyLoading,
+  historyError
 } from '../stores/history'
-
+import{IS_MOCK_MODE} from '../config/runtime'
 import {
   exerciseNames,
   formatDateTime,
@@ -96,31 +95,33 @@ function closeDetail() {
 }
 
 // 删除记录
-function handleDelete(record: TrainingRecord) {
+async function handleDelete(id: number) {
   const confirmed = window.confirm(
-    `确定删除这条${exerciseNames[record.exercise]}训练记录吗？`
+    '确定删除这条训练记录吗？'
   )
 
-  if (!confirmed) {
+  if (!confirmed) return
+
+  const success = await deleteRecord(id)
+
+  if (!success) {
+    window.alert(
+      historyError.value || '删除记录失败'
+    )
+
     return
   }
 
-  const saved = deleteRecord(record.id)
-
-  if (selectedRecord.value?.id === record.id) {
-    closeDetail()
-  }
-
-  if (!saved) {
-    window.alert(
-      '本地存储更新失败，刷新后记录可能重新出现。'
-    )
+  if (selectedRecord.value?.id === id) {
+    selectedRecord.value = null
   }
 }
-
 function goExercise() {
   router.push('/exercise')
 }
+onMounted(() => {
+  void refreshRecords(1)
+})
 </script>
 
 <template>
@@ -135,7 +136,6 @@ function goExercise() {
           查看、筛选和管理历史训练记录
         </p>
       </div>
-
       <button
         class="btn-primary"
         @click="goExercise"
@@ -144,12 +144,39 @@ function goExercise() {
       </button>
     </header>
 
-    <!-- 模拟模式提示 -->
-    <div class="mock-notice">
-      <Info :size="18" />
+    <!-- 运行模式提示 -->
+  <div class="mock-notice">
+    <Info :size="18" />
 
+    <span v-if="IS_MOCK_MODE">
       当前为模拟模式，历史记录保存在浏览器本地。
-    </div>
+    </span>
+
+    <span v-else>
+      当前为真实模式，历史记录来自后端数据库。
+    </span>
+  </div>
+
+  <!-- 加载提示 -->
+  <div v-if="historyLoading" class="card">
+    正在查询训练记录……
+  </div>
+
+  <!-- 错误提示 -->
+  <div
+    v-if="historyError"
+    class="card"
+    style="color: #fca5a5"
+  >
+    {{ historyError }}
+
+    <button
+      class="btn-primary"
+      @click="refreshRecords(1)"
+    >
+      重新查询
+    </button>
+  </div>
 
     <!-- 统计卡片 -->
     <section class="stats-grid">
@@ -177,12 +204,11 @@ function goExercise() {
           <small>次</small>
         </div>
       </div>
-
-      <div class="card stat-card">
-        <div class="stat-label">
-          <Trophy :size="20" />
-          平均模拟评分
-        </div>
+    <div class="card stat-card">
+      <div class="stat-label">
+        <Trophy :size="20" />
+        {{ IS_MOCK_MODE ? '平均模拟评分' : '平均系统评分' }}
+      </div>
 
         <div class="stat-value purple">
           {{ averageScore }}
@@ -230,7 +256,7 @@ function goExercise() {
               <th>训练时间</th>
               <th>训练动作</th>
               <th>动作次数</th>
-              <th>模拟评分</th>
+              <th>{{ IS_MOCK_MODE ? '模拟评分' : '系统评分' }}</th>
               <th>记录时长</th>
               <th>操作</th>
             </tr>
@@ -285,7 +311,7 @@ function goExercise() {
 
                   <button
                     class="delete-button"
-                    @click="handleDelete(record)"
+                    @click="handleDelete(record.id)"
                   >
                     <Trash2 :size="16" />
                     删除

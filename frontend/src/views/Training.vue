@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   ref,
+  shallowRef,
   computed,
   onUnmounted
 } from 'vue'
@@ -16,33 +17,100 @@ import {
   Timer,
   Target,
   Info,
-  ArrowLeft
+  ArrowLeft,
+  Wifi,
+  WifiOff
 } from 'lucide-vue-next'
 
 import PoseCanvas from '../components/training/PoseCanvas.vue'
+import CameraView from '../components/training/CameraView.vue'
 
-import type {
-  PoseData,
-  Landmark
-} from '../types'
+import {
+  IS_MOCK_MODE,
+  MODE_NAME
+} from '../config/runtime'
+
+import {
+  TrainingSocket,
+  type SocketStatus
+} from '../api/trainingSocket'
+
+import {
+  FrameSynchronizer,
+  type SyncedFrame
+} from '../utils/frameSync'
 
 import {
   trainingStore,
   startTraining,
   pauseTraining,
   resumeTraining,
-  finishTraining
+  finishTraining,
+  finishRealTraining,
+  resetTraining,
+  applyTrainingAnalysis,
+  collectRepScore,
+  setTrainingError,
+  clearTrainingError
 } from '../stores/training'
 
 import {
   exerciseNames,
-  stateNames,
   phaseNames,
+  stateNames,
   formatDuration
 } from '../utils/format'
 
+import type {
+  PoseData,
+  Landmark,
+  TrainingUpdate,
+  TrainingEnded
+} from '../types'
+
 const router = useRouter()
 
+// 基础状态
+const socketStatus = ref<SocketStatus>('disconnected')
+
+const currentFrame = shallowRef<SyncedFrame | null>(null)
+
+const synchronizer = new FrameSynchronizer()
+
+const pendingStart = ref(false)
+const pendingEnd = ref(false)
+
+let disposed = false
+let endTimeout: ReturnType<typeof setTimeout> | null = null
+
+const exerciseName = computed(
+  () => exerciseNames[trainingStore.exercise]
+)
+
+const statusName = computed(
+  () => stateNames[trainingStore.status]
+)
+
+const isActive = computed(
+  () =>
+    trainingStore.status === 'running' ||
+    trainingStore.status === 'paused'
+)
+
+const connectionName = computed(() => {
+  if (IS_MOCK_MODE) return '模拟连接'
+
+  const names: Record<SocketStatus, string> = {
+    disconnected: '未连接',
+    connecting: '连接中',
+    connected: '已连接',
+    error: '连接异常'
+  }
+
+  return names[socketStatus.value]
+})
+
+// 模拟骨骼数据
 const pose = ref<PoseData>({
   timestamp: Date.now(),
   frame_width: 640,
@@ -52,28 +120,11 @@ const pose = ref<PoseData>({
   landmarks: {}
 })
 
-const exerciseName = computed(() =>
-  exerciseNames[trainingStore.exercise]
-)
-
-const statusName = computed(() =>
-  stateNames[trainingStore.status]
-)
-
-const isActive = computed(() =>
-  trainingStore.status === 'running' ||
-  trainingStore.status === 'paused'
-)
-
 let timer: ReturnType<typeof setInterval> | null = null
 let lastTick = 0
 let nextRepAt = 2000
 
-// 创建模拟关键点
-function createPoint(
-  x: number,
-  y: number
-): Landmark {
+function createPoint(x: number, y: number): Landmark {
   return {
     x,
     y,
@@ -83,10 +134,9 @@ function createPoint(
   }
 }
 
-// 创建模拟骨骼数据
 function createMockPose(): PoseData {
   const offset =
-    Math.sin(trainingStore.elapsedMs / 400) * 0.015
+    Math.sin(trainingStore.elapsedMs / 500) * 0.035
 
   return {
     timestamp: Date.now(),
@@ -96,40 +146,31 @@ function createMockPose(): PoseData {
     body_complete: true,
 
     landmarks: {
-      nose: createPoint(0.50, 0.16 + offset),
+      nose: createPoint(0.5, 0.16 + offset),
 
-      left_shoulder: createPoint(0.42, 0.29 + offset),
-      right_shoulder: createPoint(0.58, 0.29 + offset),
+      left_shoulder: createPoint(0.42, 0.28 + offset),
+      right_shoulder: createPoint(0.58, 0.28 + offset),
 
-      left_elbow: createPoint(0.36, 0.42 + offset),
-      right_elbow: createPoint(0.64, 0.42 + offset),
+      left_elbow: createPoint(0.35, 0.43 + offset),
+      right_elbow: createPoint(0.65, 0.43 + offset),
 
-      left_wrist: createPoint(0.39, 0.53 + offset),
-      right_wrist: createPoint(0.61, 0.53 + offset),
+      left_wrist: createPoint(0.32, 0.57 + offset),
+      right_wrist: createPoint(0.68, 0.57 + offset),
 
       left_hip: createPoint(0.45, 0.53 + offset),
       right_hip: createPoint(0.55, 0.53 + offset),
 
-      left_knee: createPoint(0.42, 0.72),
-      right_knee: createPoint(0.58, 0.72),
+      left_knee: createPoint(0.43, 0.72),
+      right_knee: createPoint(0.57, 0.72),
 
-      left_ankle: createPoint(0.43, 0.90),
-      right_ankle: createPoint(0.57, 0.90)
+      left_ankle: createPoint(0.41, 0.91),
+      right_ankle: createPoint(0.59, 0.91)
     }
   }
 }
 
-// 更新模拟训练数据
+// 模拟数据更新
 function updateMockData() {
-  if (trainingStore.status !== 'running') {
-    return
-  }
-
-  const now = performance.now()
-
-  trainingStore.elapsedMs += now - lastTick
-  lastTick = now
-
   pose.value = createMockPose()
 
   trainingStore.phase =
@@ -137,16 +178,14 @@ function updateMockData() {
       ? 'up'
       : 'down'
 
-  // 每两秒生成一次模拟动作完成事件
   if (trainingStore.elapsedMs >= nextRepAt) {
     nextRepAt += 2000
 
     trainingStore.count++
 
-    const mockScore =
-      82 + Math.floor(Math.random() * 14)
+    const score = 82 + Math.floor(Math.random() * 14)
 
-    trainingStore.repScores.push(mockScore)
+    trainingStore.repScores.push(score)
 
     const total = trainingStore.repScores.reduce(
       (sum, value) => sum + value,
@@ -164,7 +203,21 @@ function updateMockData() {
   }
 }
 
-// 清除定时器
+// 计时器
+function updateTimer() {
+  if (trainingStore.status !== 'running') return
+
+  const now = performance.now()
+
+  trainingStore.elapsedMs += now - lastTick
+
+  lastTick = now
+
+  if (IS_MOCK_MODE) {
+    updateMockData()
+  }
+}
+
 function stopTimer() {
   if (timer !== null) {
     clearInterval(timer)
@@ -172,308 +225,637 @@ function stopTimer() {
   }
 }
 
-// 启动定时器
 function startTimer() {
   stopTimer()
 
   lastTick = performance.now()
 
-  timer = setInterval(updateMockData, 100)
+  timer = setInterval(updateTimer, 100)
+}
+
+function clearEndTimeout() {
+  if (endTimeout !== null) {
+    clearTimeout(endTimeout)
+    endTimeout = null
+  }
+}
+// 处理真实训练数据
+async function handleRealUpdate(
+  update: TrainingUpdate
+) {
+  if (
+    disposed ||
+    IS_MOCK_MODE ||
+    !isActive.value
+  ) {
+    return
+  }
+
+  try {
+    collectRepScore(
+      update.training_id,
+      update.analysis
+    )
+
+    const frame = await synchronizer.process(update)
+
+    if (!frame || disposed || !isActive.value) return
+
+    const accepted = applyTrainingAnalysis(
+      frame.trainingId,
+      frame.frameId,
+      frame.timestamp,
+      frame.analysis
+    )
+
+    if (accepted) {
+      currentFrame.value = frame
+    }
+  } catch {
+    if (!disposed && isActive.value) {
+      setTrainingError('视频帧解码或处理失败')
+    }
+  }
+}
+
+// 处理真实训练结束消息
+async function handleRealEnded(
+  message: TrainingEnded
+) {
+  if (disposed || IS_MOCK_MODE) return
+
+  const result = finishRealTraining(message)
+
+  if (!result) return
+
+  pendingEnd.value = false
+
+  clearEndTimeout()
+  stopTimer()
+  synchronizer.reset()
+
+  socket.disconnect()
+
+  await router.push({
+    path: '/result',
+    query: {
+      session_id: String(result.id)
+    }
+  })
+}
+// 连接中断处理
+function handleConnectionLost() {
+  pendingStart.value = false
+  pendingEnd.value = false
+
+  clearEndTimeout()
+  stopTimer()
+  synchronizer.reset()
+
+  if (isActive.value) {
+    resetTraining()
+
+    setTrainingError(
+      '后端连接已中断，请先确认本次训练的存档状态'
+    )
+  }
+}
+
+// WebSocket 实例
+const socket = new TrainingSocket({
+  onStatusChange(status) {
+    if (disposed) return
+
+    socketStatus.value = status
+
+    if (
+      status === 'connected' &&
+      pendingStart.value
+    ) {
+      sendStartCommand()
+    }
+
+    if (
+      status === 'disconnected' ||
+      status === 'error'
+    ) {
+      handleConnectionLost()
+    }
+  },
+
+  onUpdate(update) {
+    void handleRealUpdate(update)
+  },
+
+  onEnded(message) {
+    void handleRealEnded(message)
+  },
+
+  onError(message) {
+    if (disposed) return
+
+    setTrainingError(message)
+
+    pendingStart.value = false
+    pendingEnd.value = false
+
+    clearEndTimeout()
+  },
+
+  onMessage(message) {
+    console.log('后端状态消息：', message)
+  }
+})
+
+// 发送开始训练指令
+function sendStartCommand() {
+  if (disposed || !pendingStart.value) return
+
+  const sent = socket.send({
+    type: 'start',
+    user_id: 1,
+    exercise: trainingStore.exercise
+  })
+
+  pendingStart.value = false
+
+  if (!sent) return
+
+  startTraining()
+  startTimer()
 }
 
 // 开始训练
 function handleStart() {
-  if (isActive.value) return
+  if (
+    isActive.value ||
+    pendingStart.value ||
+    pendingEnd.value
+  ) {
+    return
+  }
 
-  startTraining()
+  clearTrainingError()
 
-  nextRepAt = 2000
+  synchronizer.reset()
+  currentFrame.value = null
 
-  trainingStore.tips = [
-    '模拟训练已启动，等待数据更新'
-  ]
+  if (IS_MOCK_MODE) {
+    startTraining()
 
-  pose.value = createMockPose()
+    nextRepAt = 2000
 
-  startTimer()
+    trainingStore.tips = [
+      '模拟训练已开始'
+    ]
+
+    pose.value = createMockPose()
+
+    startTimer()
+
+    return
+  }
+
+  pendingStart.value = true
+
+  if (socket.isConnected()) {
+    sendStartCommand()
+  } else {
+    socket.connect()
+  }
 }
 
 // 暂停训练
 function handlePause() {
-  if (trainingStore.status !== 'running') return
+  if (
+    trainingStore.status !== 'running' ||
+    pendingEnd.value
+  ) {
+    return
+  }
 
-  updateMockData()
+  if (!IS_MOCK_MODE) {
+    if (!socket.send({ type: 'pause' })) {
+      return
+    }
+  }
+
+  updateTimer()
   pauseTraining()
   stopTimer()
 }
 
 // 继续训练
 function handleResume() {
-  if (trainingStore.status !== 'paused') return
+  if (
+    trainingStore.status !== 'paused' ||
+    pendingEnd.value
+  ) {
+    return
+  }
+
+  if (!IS_MOCK_MODE) {
+    if (!socket.send({ type: 'resume' })) {
+      return
+    }
+  }
 
   resumeTraining()
 
-  nextRepAt =
-    (trainingStore.count + 1) * 2000
+  if (IS_MOCK_MODE) {
+    nextRepAt =
+      (trainingStore.count + 1) * 2000
+  }
 
   startTimer()
 }
 
 // 结束训练
 function handleEnd() {
-  if (!isActive.value) return
+  if (!isActive.value || pendingEnd.value) return
 
-  if (trainingStore.status === 'running') {
-    updateMockData()
+  if (IS_MOCK_MODE) {
+    updateTimer()
+    stopTimer()
+
+    const result = finishTraining()
+
+    if (result) {
+      router.push('/result')
+    }
+
+    return
   }
 
+  pendingEnd.value = true
+
+  if (!socket.send({ type: 'end' })) {
+    pendingEnd.value = false
+    return
+  }
+
+  updateTimer()
   stopTimer()
 
-  const result = finishTraining()
+  // 等待后端 training_ended 消息
+  clearEndTimeout()
 
-  if (result) {
-    router.push('/result')
-  }
+  endTimeout = setTimeout(() => {
+    setTrainingError(
+      '等待训练结束消息超时，请联系后端确认存档状态'
+    )
+  }, 15000)
 }
 
 // 返回动作选择
 function goBack() {
-  if (isActive.value) return
+  if (
+    isActive.value ||
+    pendingStart.value ||
+    pendingEnd.value
+  ) {
+    return
+  }
 
   router.push('/exercise')
 }
 
-// 离开页面时停止模拟数据更新
+// 页面销毁时释放资源
 onUnmounted(() => {
+  disposed = true
+
   if (trainingStore.status === 'running') {
-    updateMockData()
-    pauseTraining()
+    updateTimer()
   }
 
   stopTimer()
+  clearEndTimeout()
+
+  synchronizer.reset()
+  socket.disconnect()
+
+  if (IS_MOCK_MODE) {
+    if (trainingStore.status === 'running') {
+      pauseTraining()
+    }
+  } else if (isActive.value) {
+    resetTraining()
+  }
 })
 
-// 返回暂停中的训练时恢复骨骼显示
-if (trainingStore.status === 'paused') {
+if (
+  IS_MOCK_MODE &&
+  trainingStore.status === 'paused'
+) {
   pose.value = createMockPose()
 }
 </script>
 
 <template>
   <div class="training-page">
-
     <!-- 页面标题 -->
-    <header class="training-header">
+    <div class="training-header">
       <div>
         <h1 class="page-heading">
           实时训练
         </h1>
 
         <p class="page-description">
-          当前动作：{{ exerciseName }}
+          当前项目：{{ exerciseName }}
         </p>
       </div>
 
-      <span
-        class="status-badge"
-        :class="trainingStore.status"
+      <button
+        class="back-button"
+        :disabled="
+          isActive || pendingStart || pendingEnd
+        "
+        @click="goBack"
       >
-        {{ statusName }}
-      </span>
-    </header>
+        <ArrowLeft :size="18" />
+        返回选择
+      </button>
+    </div>
 
-    <!-- 模拟模式说明 -->
-    <div class="mock-notice">
-      <Info :size="18" />
-      当前为模拟训练模式，画面、次数和评分均为测试数据。
+    <!-- 模式与连接状态 -->
+    <div class="mode-banner">
+      <div class="mode-text">
+        <Info :size="19" />
+
+        <span v-if="IS_MOCK_MODE">
+          当前为模拟模式，数据仅用于软件功能测试。
+        </span>
+
+        <span v-else>
+          当前为真实模式，数据来自后端 WebSocket。
+        </span>
+      </div>
+
+      <div class="connection-status">
+        <Wifi
+          v-if="
+            IS_MOCK_MODE ||
+            socketStatus === 'connected'
+          "
+          :size="17"
+        />
+
+        <WifiOff v-else :size="17" />
+
+        {{ connectionName }}
+      </div>
+    </div>
+
+    <!-- 错误提示 -->
+    <div
+      v-if="trainingStore.errorMessage"
+      class="error-banner"
+    >
+      {{ trainingStore.errorMessage }}
     </div>
 
     <div class="training-layout">
+      <!-- 左侧视频区域 -->
+      <section class="card video-card">
+        <div class="section-header">
+          <h2>
+            <Video :size="21" />
+            实时画面
+          </h2>
 
-      <!-- 左侧摄像头区域 -->
-      <section class="card camera-card">
-
-        <div class="camera-header">
-          <div class="camera-title">
-            <Video :size="20" />
-            模拟摄像头
-          </div>
-
-          <span class="mock-label">
-            MOCK MODE
+          <span
+            class="status-tag"
+            :class="trainingStore.status"
+          >
+            {{ statusName }}
           </span>
         </div>
 
-        <div class="camera-screen">
-
+        <!-- 模拟画面 -->
+        <div
+          v-if="IS_MOCK_MODE"
+          class="mock-camera"
+        >
           <PoseCanvas :pose="pose" />
 
           <div
-            v-if="!pose.detected"
+            v-if="trainingStore.status === 'idle'"
             class="camera-placeholder"
           >
-            <Video :size="64" />
+            <Video :size="52" />
 
-            <h3>等待训练开始</h3>
+            <h3>等待开始训练</h3>
 
-            <p>
-              点击开始按钮加载模拟骨骼数据
-            </p>
-          </div>
-
-          <div
-            v-if="pose.detected"
-            class="detection-label"
-          >
-            模拟关键点已加载
+            <p>点击下方按钮启动模拟数据</p>
           </div>
 
           <div
             v-if="trainingStore.status === 'paused'"
             class="pause-overlay"
           >
-            <Pause :size="40" />
+            <Pause :size="42" />
             <span>训练已暂停</span>
           </div>
 
+          <span class="camera-label">
+            MOCK
+          </span>
         </div>
 
-        <div class="camera-footer">
-          <span>分辨率：640 × 480</span>
-          <span>数据来源：Mock</span>
-        </div>
+        <!-- 真实画面 -->
+        <CameraView
+          v-else
+          :frame="currentFrame"
+        />
 
-      </section>
+        <div class="video-footer">
+          <span>{{ MODE_NAME }}</span>
 
-      <!-- 右侧实时数据 -->
-      <section class="metrics-panel">
-
-        <div class="card metric-card">
-          <div class="metric-label">
-            <Activity :size="20" />
-            动作次数
-          </div>
-
-          <div class="metric-value">
-            {{ trainingStore.count }}
-            <small>次</small>
-          </div>
-        </div>
-
-        <div class="card metric-card">
-          <div class="metric-label">
-            <Target :size="20" />
-            模拟评分
-          </div>
-
-          <div class="metric-value">
+          <span v-if="!IS_MOCK_MODE">
+            Frame ID：
             {{
-              trainingStore.count
-                ? trainingStore.score
+              trainingStore.frameId >= 0
+                ? trainingStore.frameId
                 : '--'
             }}
-            <small>分</small>
-          </div>
-        </div>
+          </span>
 
-        <div class="card metric-card">
-          <div class="metric-label">
-            <Timer :size="20" />
-            训练时长
-          </div>
-
-          <div class="metric-value time-value">
-            {{ formatDuration(trainingStore.elapsedMs) }}
-          </div>
-        </div>
-
-        <div class="card phase-card">
-          <p>当前动作阶段</p>
-
-          <h3>
+          <span>
             {{
-              isActive
-                ? phaseNames[trainingStore.phase]
-                : '等待开始'
+              trainingStore.status === 'running'
+                ? '正在接收数据'
+                : statusName
             }}
-          </h3>
+          </span>
         </div>
-
       </section>
 
+      <!-- 右侧数据区域 -->
+      <div class="right-panel">
+        <section class="card">
+          <div class="section-header">
+            <h2>
+              <Activity :size="21" />
+              实时数据
+            </h2>
+          </div>
+
+          <div class="metrics-grid">
+            <div class="metric-card">
+              <Activity :size="22" />
+
+              <span>完成次数</span>
+
+              <strong>
+                {{ trainingStore.count }}
+              </strong>
+
+              <small>次</small>
+            </div>
+
+            <div class="metric-card">
+              <Target :size="22" />
+
+              <span>系统评分</span>
+
+              <strong>
+                {{ trainingStore.score }}
+              </strong>
+
+              <small>分</small>
+            </div>
+
+            <div class="metric-card">
+              <Timer :size="22" />
+
+              <span>训练计时</span>
+
+              <strong class="time-value">
+                {{
+                  formatDuration(
+                    trainingStore.elapsedMs
+                  )
+                }}
+              </strong>
+            </div>
+
+            <div class="metric-card">
+              <Activity :size="22" />
+
+              <span>动作阶段</span>
+
+              <strong class="phase-value">
+                {{
+                  isActive
+                    ? phaseNames[trainingStore.phase]
+                    : '--'
+                }}
+              </strong>
+            </div>
+          </div>
+        </section>
+
+        <!-- 实时反馈 -->
+        <section class="card feedback-card">
+          <div class="section-header">
+            <h2>
+              <Info :size="21" />
+              实时反馈
+            </h2>
+          </div>
+
+          <div
+            v-if="
+              !IS_MOCK_MODE &&
+              trainingStore.reason
+            "
+            class="feedback-item"
+          >
+            {{ trainingStore.reason }}
+          </div>
+
+          <div
+            v-if="trainingStore.tips.length === 0"
+            class="empty-feedback"
+          >
+            暂无反馈信息
+          </div>
+
+          <div
+            v-for="(tip, index) in trainingStore.tips"
+            :key="index"
+            class="feedback-item"
+          >
+            {{ tip }}
+          </div>
+        </section>
+      </div>
     </div>
 
-    <!-- 实时反馈 -->
-    <section class="card feedback-card">
-      <h2>
-        <Info :size="20" />
-        实时反馈
-      </h2>
+    <!-- 训练控制 -->
+    <section class="card controls-card">
+      <div class="section-header">
+        <h2>训练控制</h2>
+      </div>
 
-      <p v-if="trainingStore.tips.length === 0">
-        等待模拟分析数据……
-      </p>
+      <div class="control-buttons">
+        <button
+          class="control-button start-button"
+          :disabled="
+            isActive || pendingStart || pendingEnd
+          "
+          @click="handleStart"
+        >
+          <Play :size="21" />
 
-      <div
-        v-for="(tip, index) in trainingStore.tips"
-        :key="index"
-        class="feedback-item"
-      >
-        <span class="feedback-dot"></span>
-        {{ tip }}
+          {{
+            pendingStart
+              ? '正在连接'
+              : '开始训练'
+          }}
+        </button>
+
+        <button
+          class="control-button pause-button"
+          :disabled="
+            trainingStore.status !== 'running' ||
+            pendingEnd
+          "
+          @click="handlePause"
+        >
+          <Pause :size="21" />
+          暂停训练
+        </button>
+
+        <button
+          class="control-button resume-button"
+          :disabled="
+            trainingStore.status !== 'paused' ||
+            pendingEnd
+          "
+          @click="handleResume"
+        >
+          <Play :size="21" />
+          继续训练
+        </button>
+
+        <button
+          class="control-button end-button"
+          :disabled="
+            !isActive || pendingEnd
+          "
+          @click="handleEnd"
+        >
+          <Square :size="20" />
+
+          {{
+            pendingEnd
+              ? '等待结束结果'
+              : '结束训练'
+          }}
+        </button>
       </div>
     </section>
-
-    <!-- 训练控制按钮 -->
-    <section class="card controls">
-
-      <button
-        class="control-button start-button"
-        :disabled="isActive"
-        @click="handleStart"
-      >
-        <Play :size="19" />
-        开始训练
-      </button>
-
-      <button
-        class="control-button pause-button"
-        :disabled="trainingStore.status !== 'running'"
-        @click="handlePause"
-      >
-        <Pause :size="19" />
-        暂停
-      </button>
-
-      <button
-        class="control-button resume-button"
-        :disabled="trainingStore.status !== 'paused'"
-        @click="handleResume"
-      >
-        <Play :size="19" />
-        继续
-      </button>
-
-      <button
-        class="control-button end-button"
-        :disabled="!isActive"
-        @click="handleEnd"
-      >
-        <Square :size="19" />
-        结束训练
-      </button>
-
-      <button
-        class="control-button back-button"
-        :disabled="isActive"
-        @click="goBack"
-      >
-        <ArrowLeft :size="19" />
-        返回选择
-      </button>
-
-    </section>
-
   </div>
 </template>
 
@@ -486,134 +868,125 @@ if (trainingStore.status === 'paused') {
 
 .training-header {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  justify-content: space-between;
+  gap: 16px;
 }
 
-.page-description {
-  margin-bottom: 0;
-}
-
-.status-badge {
-  background: #263449;
-  color: #94a3b8;
-  padding: 9px 16px;
-  border-radius: 20px;
-  font-size: 13px;
-}
-
-.status-badge.running {
-  background: #123d36;
-  color: #2dd4bf;
-}
-
-.status-badge.paused {
-  background: #49381b;
-  color: #fbbf24;
-}
-
-.status-badge.finished {
-  background: #1e3a5f;
-  color: #60a5fa;
-}
-
-.mock-notice {
+.back-button {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  padding: 10px 16px;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  background: #172033;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.mode-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 14px 18px;
-  background: rgba(45, 212, 191, 0.08);
-  border: 1px solid rgba(45, 212, 191, 0.2);
+  border: 1px solid #164e63;
   border-radius: 10px;
-  color: #2dd4bf;
-  font-size: 13px;
+  background: rgba(8, 145, 178, 0.08);
+  color: #67e8f9;
+  font-size: 14px;
+}
+
+.mode-text,
+.connection-status {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.connection-status {
+  white-space: nowrap;
+}
+
+.error-banner {
+  padding: 14px 18px;
+  border: 1px solid #7f1d1d;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.08);
+  color: #fca5a5;
 }
 
 .training-layout {
   display: grid;
-  grid-template-columns: minmax(0, 2.3fr) minmax(200px, 1fr);
+  grid-template-columns:
+    minmax(0, 1.6fr)
+    minmax(0, 1fr);
   gap: 22px;
+  align-items: start;
 }
 
-.camera-card {
-  min-width: 0;
-}
-
-.camera-header {
+.section-header {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  margin-bottom: 18px;
+  justify-content: space-between;
+  margin-bottom: 20px;
+  gap: 12px;
 }
 
-.camera-title {
+.section-header h2 {
   display: flex;
   align-items: center;
   gap: 10px;
-  color: #f1f5f9;
-  font-weight: 600;
+  margin: 0;
+  color: #e2e8f0;
+  font-size: 18px;
 }
 
-.mock-label {
-  color: #64748b;
-  font-size: 11px;
-  letter-spacing: 1px;
+.section-header h2 svg {
+  color: #2dd4bf;
 }
 
-.camera-screen {
+.status-tag {
+  padding: 6px 12px;
+  border-radius: 20px;
+  background: #334155;
+  color: #cbd5e1;
+  font-size: 12px;
+}
+
+.status-tag.running {
+  background: rgba(45, 212, 191, 0.15);
+  color: #2dd4bf;
+}
+
+.status-tag.paused {
+  background: rgba(245, 158, 11, 0.15);
+  color: #fbbf24;
+}
+
+.mock-camera {
   position: relative;
+  width: 100%;
   aspect-ratio: 4 / 3;
-  min-height: 260px;
   overflow: hidden;
   border: 1px solid #263449;
-  border-radius: 10px;
-  background-color: #080e19;
-
+  border-radius: 12px;
+  background-color: #020617;
   background-image:
     linear-gradient(
-      rgba(45, 212, 191, 0.04) 1px,
+      rgba(51, 65, 85, 0.22) 1px,
       transparent 1px
     ),
     linear-gradient(
       90deg,
-      rgba(45, 212, 191, 0.04) 1px,
+      rgba(51, 65, 85, 0.22) 1px,
       transparent 1px
     );
-
   background-size: 30px 30px;
 }
 
-.camera-placeholder {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 18px;
-  color: #64748b;
-  text-align: center;
-}
-
-.camera-placeholder h3 {
-  color: #94a3b8;
-}
-
-.camera-placeholder p {
-  font-size: 13px;
-}
-
-.detection-label {
-  position: absolute;
-  left: 14px;
-  top: 14px;
-  padding: 7px 12px;
-  border-radius: 6px;
-  background: rgba(45, 212, 191, 0.12);
-  color: #2dd4bf;
-  font-size: 12px;
-}
-
+.camera-placeholder,
 .pause-overlay {
   position: absolute;
   inset: 0;
@@ -622,154 +995,176 @@ if (trainingStore.status === 'paused') {
   align-items: center;
   justify-content: center;
   gap: 12px;
-  background: rgba(0, 0, 0, 0.55);
+  color: #64748b;
+}
+
+.camera-placeholder h3,
+.camera-placeholder p {
+  margin: 0;
+}
+
+.camera-placeholder h3 {
+  color: #cbd5e1;
+  font-size: 18px;
+}
+
+.camera-placeholder p {
+  font-size: 14px;
+}
+
+.pause-overlay {
+  background: rgba(2, 6, 23, 0.7);
   color: #fbbf24;
 }
 
-.camera-footer {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 15px;
-  color: #64748b;
+.camera-label {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #2dd4bf;
   font-size: 12px;
 }
 
-.metrics-panel {
+.video-footer {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.right-panel {
   display: flex;
   flex-direction: column;
-  gap: 15px;
+  gap: 22px;
+}
+
+.metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
 }
 
 .metric-card {
-  flex: 1;
-}
-
-.metric-label {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  color: #94a3b8;
-  font-size: 14px;
+  flex-direction: column;
+  gap: 9px;
+  padding: 18px;
+  border: 1px solid #263449;
+  border-radius: 12px;
+  background: #111b2c;
 }
 
-.metric-value {
-  margin-top: 12px;
+.metric-card svg {
   color: #2dd4bf;
-  font-size: 38px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
 }
 
-.metric-value small {
-  font-size: 14px;
-  color: #94a3b8;
-  font-weight: normal;
-}
-
-.time-value {
-  color: #60a5fa;
-}
-
-.phase-card p {
+.metric-card span {
   color: #94a3b8;
   font-size: 13px;
 }
 
-.phase-card h3 {
-  color: #a78bfa;
-  margin-top: 12px;
+.metric-card strong {
+  color: #f1f5f9;
+  font-size: 32px;
 }
 
-.feedback-card h2 {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 17px;
-  margin-bottom: 18px;
-}
-
-.feedback-card p {
+.metric-card small {
   color: #64748b;
 }
 
+.metric-card .time-value {
+  font-size: 26px;
+}
+
+.metric-card .phase-value {
+  font-size: 20px;
+}
+
+.feedback-card {
+  min-height: 180px;
+}
+
 .feedback-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 0;
+  padding: 12px;
+  margin-bottom: 10px;
+  border-left: 3px solid #2dd4bf;
+  border-radius: 6px;
+  background: rgba(45, 212, 191, 0.06);
   color: #cbd5e1;
   font-size: 14px;
 }
 
-.feedback-dot {
-  width: 7px;
-  height: 7px;
-  background: #2dd4bf;
-  border-radius: 50%;
+.empty-feedback {
+  padding: 24px 0;
+  text-align: center;
+  color: #64748b;
 }
 
-.controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
+.control-buttons {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
 }
 
 .control-button {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 9px;
-  padding: 13px 20px;
-  border: 1px solid transparent;
+  gap: 10px;
+  min-height: 48px;
+  padding: 12px;
+  border: none;
   border-radius: 9px;
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
-  transition: 0.2s;
-}
-
-.control-button:hover:not(:disabled) {
-  filter: brightness(1.15);
-}
-
-.control-button:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
 }
 
 .start-button {
   background: #2dd4bf;
-  color: #0b1120;
+  color: #042f2e;
 }
 
 .pause-button {
-  background: #49381b;
-  color: #fbbf24;
+  background: #f59e0b;
+  color: #451a03;
 }
 
 .resume-button {
-  background: #1e3a5f;
-  color: #60a5fa;
+  background: #3b82f6;
+  color: white;
 }
 
 .end-button {
-  background: #48242d;
-  color: #f87171;
+  background: #ef4444;
+  color: white;
 }
 
-.back-button {
-  background: #263449;
-  color: #cbd5e1;
+button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 @media (max-width: 1100px) {
   .training-layout {
     grid-template-columns: 1fr;
   }
+}
 
-  .metrics-panel {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
+@media (max-width: 700px) {
+  .control-buttons {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .mode-banner {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }
 </style>

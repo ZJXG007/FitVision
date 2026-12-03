@@ -1,74 +1,237 @@
-
 <script setup lang="ts">
-import { computed } from 'vue'
-import { useRouter } from 'vue-router'
+import {
+  ref,
+  computed,
+  watch
+} from 'vue'
 
 import {
-  CheckCircle2,
+  useRouter,
+  useRoute
+} from 'vue-router'
+
+import {
+  Trophy,
   Activity,
   Timer,
-  Trophy,
-  RotateCcw,
+  Target,
+  CheckCircle2,
+  AlertCircle,
   History,
-  House,
-  Info,
-  ClipboardList
+  Home,
+  RotateCcw,
+  Info
 } from 'lucide-vue-next'
 
 import RepScoreChart from '../components/charts/RepScoreChart.vue'
 
 import {
   trainingStore,
-  resetTraining
+  resetTraining,
+  selectExercise
 } from '../stores/training'
 
 import {
+  IS_MOCK_MODE,
+  MODE_NAME
+} from '../config/runtime'
+
+import { getSession } from '../api/sessions'
+
+import {
   exerciseNames,
-  formatDuration,
-  formatDateTime
+  formatDateTime,
+  formatDuration
 } from '../utils/format'
 
+import type {
+  TrainingRecord
+} from '../types'
+
 const router = useRouter()
+const route = useRoute()
 
-const result = computed(() =>
-  trainingStore.lastResult
+const serverRecord = ref<TrainingRecord | null>(null)
+
+const loading = ref(false)
+const verified = ref(false)
+const errorMessage = ref('')
+
+let requestVersion = 0
+
+// 获取 URL 中的训练记录 ID
+const sessionId = computed(() => {
+  const raw = route.query.session_id
+
+  if (typeof raw !== 'string') {
+    return trainingStore.sessionId
+  }
+
+  const id = Number(raw)
+
+  return Number.isSafeInteger(id) && id > 0
+    ? id
+    : null
+})
+
+// 当前训练结果
+const result = computed(() => {
+  if (IS_MOCK_MODE) {
+    return trainingStore.lastResult
+  }
+
+  if (
+    serverRecord.value &&
+    serverRecord.value.id === sessionId.value
+  ) {
+    return serverRecord.value
+  }
+
+  if (
+    trainingStore.lastResult &&
+    trainingStore.lastResult.id === sessionId.value
+  ) {
+    return trainingStore.lastResult
+  }
+
+  return null
+})
+
+// 查询真实训练结果
+async function loadResult() {
+  if (IS_MOCK_MODE) return
+
+  const version = ++requestVersion
+  const id = sessionId.value
+
+  loading.value = false
+  verified.value = false
+  errorMessage.value = ''
+  serverRecord.value = null
+
+  if (id === null) {
+    errorMessage.value = '未找到有效的训练记录 ID'
+    return
+  }
+
+  loading.value = true
+
+  try {
+    const record = await getSession(id)
+
+    if (version !== requestVersion) return
+
+    if (record.id !== id) {
+      throw new Error('训练记录 ID 不一致')
+    }
+
+    serverRecord.value = record
+    verified.value = true
+
+    if (trainingStore.sessionId === id) {
+      trainingStore.lastResult = record
+      trainingStore.resultSaved = true
+    }
+  } catch (error) {
+    if (version !== requestVersion) return
+
+    errorMessage.value =
+      error instanceof Error
+        ? error.message
+        : '获取训练结果失败'
+  } finally {
+    if (version === requestVersion) {
+      loading.value = false
+    }
+  }
+}
+
+watch(
+  sessionId,
+  () => {
+    void loadResult()
+  },
+  { immediate: true }
 )
 
-const score = computed(() =>
-  result.value?.score ?? 0
+// 页面展示数据
+const exerciseName = computed(() => {
+  if (!result.value) return '--'
+
+  return exerciseNames[result.value.exercise]
+})
+
+const score = computed(
+  () => result.value?.score ?? 0
 )
 
-const exerciseName = computed(() =>
-  result.value
-    ? exerciseNames[result.value.exercise]
-    : ''
-)
+const repScores = computed(() => {
+  if (!result.value) return []
 
-const repScores = computed(() =>
-  trainingStore.repScores
-)
+  if (
+    trainingStore.sessionId !== result.value.id
+  ) {
+    return []
+  }
 
-const highestScore = computed(() =>
-  repScores.value.length > 0
-    ? Math.max(...repScores.value)
-    : 0
-)
+  return trainingStore.repScores
+})
 
-const duration = computed(() =>
-  formatDuration(trainingStore.elapsedMs)
-)
+const highestScore = computed(() => {
+  if (repScores.value.length === 0) {
+    return '--'
+  }
 
-const circumference = 2 * Math.PI * 75
+  return Math.max(...repScores.value)
+})
 
-const scoreOffset = computed(() =>
-  circumference * (
-    1 - Math.min(100, Math.max(0, score.value)) / 100
+const duration = computed(() => {
+  if (!result.value) return 0
+
+  if (IS_MOCK_MODE) {
+    return trainingStore.elapsedMs
+  }
+
+  return Math.max(
+    0,
+    result.value.ended_at -
+    result.value.started_at
   )
-)
+})
 
-// 再次训练相同动作
+// 存档状态
+const saved = computed(() => {
+  return IS_MOCK_MODE
+    ? trainingStore.resultSaved
+    : verified.value
+})
+
+// SVG 评分圆环
+const radius = 75
+
+const circumference = 2 * Math.PI * radius
+
+const strokeOffset = computed(() => {
+  const value = Math.max(
+    0,
+    Math.min(100, score.value)
+  )
+
+  return circumference * (1 - value / 100)
+})
+
+// 再次训练
 function trainAgain() {
+  const exercise = result.value?.exercise
+
+  if (!exercise) {
+    router.push('/exercise')
+    return
+  }
+
   resetTraining()
+  selectExercise(exercise)
+
   router.push('/training')
 }
 
@@ -87,195 +250,252 @@ function goExercise() {
 
 <template>
   <div class="result-page">
+    <!-- 页面标题 -->
+    <div>
+      <h1 class="page-heading">
+        训练结果
+      </h1>
 
-    <!-- 没有训练结果时 -->
-    <section
-      v-if="!result"
-      class="card empty-result"
-    >
-      <ClipboardList :size="64" />
-
-      <h2>暂无训练结果</h2>
-
-      <p>
-        请先完成一次模拟训练，
-        系统将自动生成训练报告。
+      <p class="page-description">
+        查看本次训练统计与系统分析结果
       </p>
+    </div>
+
+    <!-- 模式提示 -->
+    <div class="mode-banner">
+      <Info :size="19" />
+
+      <span v-if="IS_MOCK_MODE">
+        当前为模拟模式，结果仅用于软件功能测试。
+      </span>
+
+      <span v-else>
+        当前为真实模式，训练结果由后端提供。
+      </span>
+
+      <span class="mode-label">
+        {{ MODE_NAME }}
+      </span>
+    </div>
+
+    <!-- 加载提示 -->
+    <div
+      v-if="loading"
+      class="card loading-card"
+    >
+      正在查询后端训练记录……
+    </div>
+
+    <!-- 查询失败 -->
+    <div
+      v-if="errorMessage"
+      class="error-banner"
+    >
+      <AlertCircle :size="20" />
+
+      <span>{{ errorMessage }}</span>
 
       <button
-        class="btn-primary"
-        @click="goExercise"
+        class="retry-button"
+        :disabled="loading"
+        @click="loadResult"
       >
-        前往动作选择
+        重新查询
       </button>
-    </section>
+    </div>
 
-    <!-- 训练报告 -->
-    <template v-else>
-
-      <header class="result-header">
-        <div class="header-left">
-
-          <div class="success-icon">
-            <CheckCircle2 :size="32" />
-          </div>
-
-          <div>
-            <h1 class="page-heading">
-              训练完成
-            </h1>
-
-            <p class="page-description">
-              {{ exerciseName }} · 模拟训练报告
-            </p>
-          </div>
-
+    <template v-if="result">
+      <!-- 完成状态 -->
+      <section class="card success-card">
+        <div class="success-icon">
+          <Trophy :size="34" />
         </div>
 
-        <span
-          class="saved-label"
-          :class="{ failed: !trainingStore.resultSaved }"
+        <div class="success-content">
+          <h2>训练已结束</h2>
+
+          <p>
+            本次训练项目：{{ exerciseName }}
+          </p>
+        </div>
+
+        <div
+          class="save-status"
+          :class="{ saved }"
         >
+          <CheckCircle2
+            v-if="saved"
+            :size="18"
+          />
+
+          <AlertCircle
+            v-else
+            :size="18"
+          />
+
           {{
-            trainingStore.resultSaved
+            saved
               ? '记录已保存'
-              : '本地保存失败'
+              : '存档尚未验证'
           }}
-        </span>
-      </header>
+        </div>
+      </section>
 
-      <!-- 模拟模式提示 -->
-      <div class="mock-notice">
-        <Info :size="18" />
+      <!-- 评分与训练信息 -->
+      <div class="overview-grid">
+        <section class="card score-card">
+          <h2>系统评分</h2>
 
-        本报告由模拟数据生成，仅用于软件功能测试。
+          <div class="score-ring">
+            <svg viewBox="0 0 180 180">
+              <circle
+                cx="90"
+                cy="90"
+                :r="radius"
+                fill="none"
+                stroke="#263449"
+                stroke-width="12"
+              />
+
+              <circle
+                cx="90"
+                cy="90"
+                :r="radius"
+                fill="none"
+                stroke="#2dd4bf"
+                stroke-width="12"
+                stroke-linecap="round"
+                :stroke-dasharray="circumference"
+                :stroke-dashoffset="strokeOffset"
+                transform="rotate(-90 90 90)"
+              />
+            </svg>
+
+            <div class="score-content">
+              <strong>{{ score }}</strong>
+              <span>系统评分 / 100</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="card information-card">
+          <h2>训练信息</h2>
+
+          <div class="info-row">
+            <span>记录编号</span>
+            <strong>#{{ result.id }}</strong>
+          </div>
+
+          <div class="info-row">
+            <span>训练项目</span>
+            <strong>{{ exerciseName }}</strong>
+          </div>
+
+          <div class="info-row">
+            <span>开始时间</span>
+
+            <strong>
+              {{ formatDateTime(result.started_at) }}
+            </strong>
+          </div>
+
+          <div class="info-row">
+            <span>结束时间</span>
+
+            <strong>
+              {{ formatDateTime(result.ended_at) }}
+            </strong>
+          </div>
+
+          <div class="info-row">
+            <span>数据来源</span>
+
+            <strong>
+              {{
+                IS_MOCK_MODE
+                  ? '本地模拟数据'
+                  : '后端训练记录'
+              }}
+            </strong>
+          </div>
+        </section>
       </div>
 
-      <!-- 综合评分 -->
-      <section class="card overview-card">
-
-        <div class="score-ring">
-          <svg viewBox="0 0 180 180">
-
-            <circle
-              cx="90"
-              cy="90"
-              r="75"
-              fill="none"
-              stroke="#263449"
-              stroke-width="11"
-            />
-
-            <circle
-              cx="90"
-              cy="90"
-              r="75"
-              fill="none"
-              stroke="#2dd4bf"
-              stroke-width="11"
-              stroke-linecap="round"
-              :stroke-dasharray="circumference"
-              :stroke-dashoffset="scoreOffset"
-              transform="rotate(-90 90 90)"
-            />
-
-          </svg>
-
-          <div class="score-content">
-            <strong>{{ score }}</strong>
-            <span>模拟综合评分</span>
-          </div>
-        </div>
-
-        <div class="overview-info">
-          <h2>{{ exerciseName }}训练报告</h2>
-
-          <p>
-            开始时间：
-            {{ formatDateTime(result.started_at) }}
-          </p>
-
-          <p>
-            结束时间：
-            {{ formatDateTime(result.ended_at) }}
-          </p>
-
-          <p>
-            训练记录编号：{{ result.id }}
-          </p>
-
-          <div class="complete-label">
-            <CheckCircle2 :size="17" />
-            模拟训练流程已完成
-          </div>
-        </div>
-
-      </section>
-
       <!-- 统计卡片 -->
-      <section class="stats-grid">
+      <div class="statistics-grid">
+        <section class="card statistic-card">
+          <Activity :size="26" />
 
-        <div class="card stat-card">
-          <div class="stat-label">
-            <Activity :size="20" />
-            动作总次数
-          </div>
+          <span>完成次数</span>
 
-          <div class="stat-value">
-            {{ result.reps }}
-            <small>次</small>
-          </div>
+          <strong>{{ result.reps }}</strong>
+
+          <small>次</small>
+        </section>
+
+        <section class="card statistic-card">
+          <Timer :size="26" />
+
+          <span>
+            {{
+              IS_MOCK_MODE
+                ? '有效计时'
+                : '训练总时长'
+            }}
+          </span>
+
+          <strong>
+            {{ formatDuration(duration) }}
+          </strong>
+        </section>
+
+        <section class="card statistic-card">
+          <Target :size="26" />
+
+          <span>最高单次评分</span>
+
+          <strong>{{ highestScore }}</strong>
+
+          <small>分</small>
+        </section>
+      </div>
+
+      <!-- 单次评分趋势 -->
+      <section class="card">
+        <h2 class="section-title">
+          单次评分变化
+        </h2>
+
+        <RepScoreChart
+          v-if="repScores.length > 0"
+          :scores="repScores"
+        />
+
+        <div v-else class="empty-content">
+          暂无单次评分明细
         </div>
 
-        <div class="card stat-card">
-          <div class="stat-label">
-            <Timer :size="20" />
-            有效训练时长
-          </div>
-
-          <div class="stat-value blue">
-            {{ duration }}
-          </div>
-        </div>
-
-        <div class="card stat-card">
-          <div class="stat-label">
-            <Trophy :size="20" />
-            最高单次模拟评分
-          </div>
-
-          <div class="stat-value purple">
-            {{ highestScore }}
-            <small>分</small>
-          </div>
-        </div>
-
-      </section>
-
-      <!-- 单次动作评分趋势 -->
-      <section class="card chart-card">
-
-        <h2>单次动作评分趋势</h2>
-
-        <p class="section-description">
-          展示本次模拟训练中的每次动作评分
+        <p
+          v-if="!IS_MOCK_MODE"
+          class="chart-note"
+        >
+          此图仅展示本次实时接收到的单次评分事件，
+          历史记录暂不包含完整评分明细。
         </p>
-
-        <RepScoreChart :scores="repScores" />
-
       </section>
 
       <!-- 训练反馈 -->
-      <section class="card feedback-card">
+      <section class="card">
+        <h2 class="section-title">
+          系统反馈
+        </h2>
 
-        <h2>训练反馈</h2>
-
-        <p
+        <div
           v-if="result.tips.length === 0"
-          class="section-description"
+          class="empty-content"
         >
-          暂无反馈数据
-        </p>
+          暂无反馈信息
+        </div>
 
         <div
           v-for="(tip, index) in result.tips"
@@ -283,16 +503,15 @@ function goExercise() {
           class="feedback-item"
         >
           <Info :size="18" />
+
           {{ tip }}
         </div>
-
       </section>
 
       <!-- 操作按钮 -->
-      <section class="card action-panel">
-
+      <div class="action-buttons">
         <button
-          class="result-button primary"
+          class="action-button primary"
           @click="trainAgain"
         >
           <RotateCcw :size="19" />
@@ -300,7 +519,7 @@ function goExercise() {
         </button>
 
         <button
-          class="result-button"
+          class="action-button secondary"
           @click="goHistory"
         >
           <History :size="19" />
@@ -308,17 +527,33 @@ function goExercise() {
         </button>
 
         <button
-          class="result-button"
+          class="action-button secondary"
           @click="goHome"
         >
-          <House :size="19" />
+          <Home :size="19" />
           返回首页
         </button>
-
-      </section>
-
+      </div>
     </template>
 
+    <!-- 无训练结果 -->
+    <section
+      v-else-if="!loading"
+      class="card empty-result"
+    >
+      <Trophy :size="52" />
+
+      <h2>暂无训练结果</h2>
+
+      <p>请先完成一次训练或查询有效记录。</p>
+
+      <button
+        class="action-button primary"
+        @click="goExercise"
+      >
+        选择训练项目
+      </button>
+    </section>
   </div>
 </template>
 
@@ -329,70 +564,114 @@ function goExercise() {
   gap: 22px;
 }
 
-.result-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 20px;
-}
-
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.success-icon {
-  width: 64px;
-  height: 64px;
-  display: grid;
-  place-items: center;
-  border-radius: 16px;
-  background: #123d36;
-  color: #2dd4bf;
-}
-
-.page-description {
-  margin-bottom: 0;
-}
-
-.saved-label {
-  background: #123d36;
-  color: #2dd4bf;
-  border-radius: 20px;
-  padding: 9px 16px;
-  font-size: 13px;
-}
-
-.saved-label.failed {
-  background: #48242d;
-  color: #f87171;
-}
-
-.mock-notice {
+.mode-banner {
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 14px 18px;
+  border: 1px solid #164e63;
   border-radius: 10px;
-  background: rgba(45, 212, 191, 0.08);
-  border: 1px solid rgba(45, 212, 191, 0.2);
-  color: #2dd4bf;
-  font-size: 13px;
+  background: rgba(8, 145, 178, 0.08);
+  color: #67e8f9;
+  font-size: 14px;
 }
 
-.overview-card {
+.mode-label {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.loading-card {
+  text-align: center;
+  color: #94a3b8;
+}
+
+.error-banner {
   display: flex;
   align-items: center;
-  gap: 50px;
-  padding: 35px;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid #7f1d1d;
+  border-radius: 10px;
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.retry-button {
+  margin-left: auto;
+  padding: 8px 12px;
+  border: 1px solid #7f1d1d;
+  border-radius: 7px;
+  background: #451a1a;
+  color: #fecaca;
+  cursor: pointer;
+}
+
+.success-card {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.success-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 68px;
+  height: 68px;
+  flex-shrink: 0;
+  border-radius: 16px;
+  background: rgba(45, 212, 191, 0.12);
+  color: #2dd4bf;
+}
+
+.success-content h2 {
+  margin: 0 0 8px;
+  color: #f1f5f9;
+}
+
+.success-content p {
+  margin: 0;
+  color: #94a3b8;
+}
+
+.save-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  color: #fbbf24;
+  font-size: 14px;
+}
+
+.save-status.saved {
+  color: #2dd4bf;
+}
+
+.overview-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.5fr;
+  gap: 22px;
+}
+
+.score-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.score-card h2,
+.information-card h2,
+.section-title {
+  margin: 0 0 20px;
+  font-size: 18px;
+  color: #e2e8f0;
 }
 
 .score-ring {
   position: relative;
-  width: 210px;
-  height: 210px;
-  flex-shrink: 0;
+  width: 200px;
+  height: 200px;
 }
 
 .score-ring svg {
@@ -407,160 +686,174 @@ function goExercise() {
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 6px;
 }
 
 .score-content strong {
-  font-size: 58px;
   color: #2dd4bf;
+  font-size: 48px;
 }
 
 .score-content span {
-  font-size: 13px;
   color: #94a3b8;
+  font-size: 12px;
 }
 
-.overview-info h2 {
-  margin-bottom: 22px;
-  font-size: 25px;
-}
-
-.overview-info p {
-  color: #94a3b8;
-  margin-bottom: 12px;
-  font-size: 14px;
-}
-
-.complete-label {
+.info-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  color: #2dd4bf;
-  margin-top: 22px;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 15px 0;
+  border-bottom: 1px solid #263449;
   font-size: 14px;
 }
 
-.stats-grid {
+.info-row:last-child {
+  border-bottom: none;
+}
+
+.info-row span {
+  color: #94a3b8;
+}
+
+.info-row strong {
+  color: #e2e8f0;
+  text-align: right;
+}
+
+.statistics-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 22px;
+  gap: 20px;
 }
 
-.stat-label {
+.statistic-card {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  color: #94a3b8;
-  font-size: 14px;
+  flex-direction: column;
+  gap: 12px;
 }
 
-.stat-value {
+.statistic-card svg {
   color: #2dd4bf;
-  font-size: 38px;
-  font-weight: 700;
-  margin-top: 18px;
 }
 
-.stat-value small {
-  font-size: 14px;
-  font-weight: normal;
+.statistic-card span {
   color: #94a3b8;
+  font-size: 14px;
 }
 
-.stat-value.blue {
-  color: #60a5fa;
+.statistic-card strong {
+  color: #f1f5f9;
+  font-size: 32px;
 }
 
-.stat-value.purple {
-  color: #a78bfa;
-}
-
-.chart-card h2,
-.feedback-card h2 {
-  font-size: 18px;
-  margin-bottom: 12px;
-}
-
-.section-description {
+.statistic-card small {
   color: #64748b;
-  font-size: 13px;
-  margin-bottom: 15px;
 }
 
 .feedback-item {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 0;
+  padding: 14px;
+  margin-bottom: 12px;
+  border-left: 3px solid #2dd4bf;
+  border-radius: 7px;
+  background: rgba(45, 212, 191, 0.06);
   color: #cbd5e1;
-  font-size: 14px;
 }
 
 .feedback-item svg {
+  flex-shrink: 0;
   color: #2dd4bf;
 }
 
-.action-panel {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 15px;
+.empty-content {
+  padding: 30px 0;
+  text-align: center;
+  color: #64748b;
 }
 
-.result-button {
+.chart-note {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.action-button {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  padding: 14px 24px;
-  background: #263449;
-  color: #cbd5e1;
+  padding: 13px 22px;
   border: none;
   border-radius: 9px;
-  cursor: pointer;
   font-size: 14px;
   font-weight: 600;
-  transition: 0.2s;
+  cursor: pointer;
 }
 
-.result-button:hover {
-  filter: brightness(1.15);
-}
-
-.result-button.primary {
+.primary {
   background: #2dd4bf;
-  color: #0b1120;
+  color: #042f2e;
+}
+
+.secondary {
+  border: 1px solid #334155;
+  background: #172033;
+  color: #e2e8f0;
 }
 
 .empty-result {
-  min-height: 450px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 22px;
-  text-align: center;
-}
-
-.empty-result svg {
+  gap: 16px;
+  padding: 60px 20px;
   color: #64748b;
 }
 
-.empty-result p {
-  color: #94a3b8;
+.empty-result h2 {
+  margin: 0;
+  color: #cbd5e1;
 }
 
-@media (max-width: 1100px) {
-  .overview-card {
-    flex-direction: column;
-    text-align: center;
-    gap: 20px;
-  }
+.empty-result p {
+  margin: 0;
+}
 
-  .complete-label {
-    justify-content: center;
-  }
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 
-  .stats-grid {
+@media (max-width: 1000px) {
+  .overview-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 700px) {
+  .statistics-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .success-card {
+    flex-wrap: wrap;
+  }
+
+  .save-status {
+    margin-left: 0;
+  }
+
+  .mode-banner {
+    flex-wrap: wrap;
   }
 }
 </style>
