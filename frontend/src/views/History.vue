@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed,onMounted} from 'vue'
 import { useRouter } from 'vue-router'
+import { getSession }from '../api/sessions'
 import {
   History,
   Activity,
@@ -36,6 +37,9 @@ type HistoryFilter = 'all' | ExerciseType
 const filter = ref<HistoryFilter>('all')
 
 const selectedRecord = ref<TrainingRecord | null>(null)
+const detailLoading = ref(false)
+const detailError = ref('')
+let detailRequestVersion = 0
 
 const filters: {
   value: HistoryFilter
@@ -85,15 +89,65 @@ const averageScore = computed(() => {
 })
 
 // 查看详情
-function showDetail(record: TrainingRecord) {
+async function showDetail(record: TrainingRecord) {
+  const version = ++detailRequestVersion
+
   selectedRecord.value = record
+  detailError.value = ''
+  detailLoading.value = false
+
+  if (IS_MOCK_MODE) {
+    return
+  }
+
+  detailLoading.value = true
+
+  try {
+    const detail = await getSession(record.id)
+
+    if (version !== detailRequestVersion) {
+      return
+    }
+
+    if (detail.id !== record.id) {
+      throw new Error('训练记录编号不匹配')
+    }
+
+    selectedRecord.value = detail
+  } catch (error) {
+    if (version !== detailRequestVersion) {
+      return
+    }
+
+    detailError.value =
+      error instanceof Error
+        ? error.message
+        : '获取训练详情失败'
+  } finally {
+    if (version === detailRequestVersion) {
+      detailLoading.value = false
+    }
+  }
 }
 
 // 关闭详情
 function closeDetail() {
-  selectedRecord.value = null
-}
+  detailRequestVersion++
 
+  selectedRecord.value = null
+  detailLoading.value = false
+  detailError.value = ''
+}
+function goResult(record: TrainingRecord) {
+  closeDetail()
+
+  void router.push({
+    path: '/result',
+    query: {
+      session_id: String(record.id)
+    }
+  })
+}
 // 删除记录
 async function handleDelete(id: number) {
   const confirmed = window.confirm(
@@ -380,9 +434,41 @@ onMounted(() => {
           </button>
         </div>
 
+                <!-- 详情加载提示 -->
+        <div
+          v-if="detailLoading"
+          class="detail-notice"
+        >
+          正在获取最新训练详情……
+        </div>
+
+        <!-- 详情查询失败提示 -->
+        <div
+          v-if="detailError"
+          class="detail-error"
+        >
+          {{ detailError }}
+
+          <p>当前显示历史列表中的已有数据。</p>
+
+          <button
+            class="btn-primary"
+            @click="showDetail(selectedRecord)"
+          >
+            重新查询
+          </button>
+        </div>
+
         <div class="detail-score">
           <strong>{{ selectedRecord.score }}</strong>
-          <span>模拟综合评分</span>
+
+          <span>
+            {{
+              IS_MOCK_MODE
+                ? '模拟综合评分'
+                : '系统综合评分'
+            }}
+          </span>
         </div>
 
         <div class="detail-row">
@@ -450,12 +536,24 @@ onMounted(() => {
           </p>
         </div>
 
-        <button
-          class="btn-primary close-modal-button"
-          @click="closeDetail"
-        >
-          关闭
-        </button>
+                <div class="detail-actions">
+
+          <button
+            class="btn-primary"
+            :disabled="detailLoading"
+            @click="goResult(selectedRecord)"
+          >
+            查看完整训练结果
+          </button>
+
+          <button
+            class="btn-primary close-modal-button"
+            @click="closeDetail"
+          >
+            关闭
+          </button>
+
+        </div>
 
       </section>
     </div>
@@ -768,5 +866,38 @@ onMounted(() => {
   .stats-grid {
     grid-template-columns: 1fr;
   }
+}
+.detail-notice {
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  background: rgba(45, 212, 191, 0.08);
+  color: #67e8f9;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.detail-error {
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  background: rgba(239, 68, 68, 0.1);
+  color: #fca5a5;
+  border-radius: 8px;
+  font-size: 14px;
+}
+.detail-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.detail-actions button {
+  width: 100%;
+  margin: 0;
+}
+
+.detail-actions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 </style>

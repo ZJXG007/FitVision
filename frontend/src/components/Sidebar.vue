@@ -8,7 +8,8 @@ import {
   Dumbbell,
   ScanLine,
   Trophy,
-  History
+  History,
+  ClipboardList
 } from 'lucide-vue-next'
 
 const route = useRoute()
@@ -16,6 +17,7 @@ const route = useRoute()
 const menus = [
   { name: '系统首页', path: '/', icon: LayoutDashboard },
   { name: '个人资料', path: '/profile', icon: UserRound },
+  { name: '训练计划', path: '/plans', icon:ClipboardList},
   { name: '动作选择', path: '/exercise', icon: Dumbbell },
   { name: '实时训练', path: '/training', icon: ScanLine },
   { name: '训练结果', path: '/result', icon: Trophy },

@@ -24,7 +24,7 @@ import {
 } from 'lucide-vue-next'
 
 import RepScoreChart from '../components/charts/RepScoreChart.vue'
-
+import { getRecord }from '../stores/history'
 import {
   trainingStore,
   resetTraining,
@@ -75,25 +75,27 @@ const sessionId = computed(() => {
 })
 
 // 当前训练结果
-const result = computed(() => {
+const result = computed<TrainingRecord|null>(() => {
+  const id=sessionId.value
   if (IS_MOCK_MODE) {
+    if (id !== null && id !== undefined) {
+      return getRecord(id)
+        ?? (
+          trainingStore.lastResult?.id === id
+            ? trainingStore.lastResult
+            : null
+        )
+    }
     return trainingStore.lastResult
   }
 
-  if (
-    serverRecord.value &&
-    serverRecord.value.id === sessionId.value
-  ) {
+  if (serverRecord.value?.id === id) {
     return serverRecord.value
   }
 
-  if (
-    trainingStore.lastResult &&
-    trainingStore.lastResult.id === sessionId.value
-  ) {
+  if (trainingStore.lastResult?.id === id) {
     return trainingStore.lastResult
   }
-
   return null
 })
 
@@ -169,7 +171,7 @@ const repScores = computed(() => {
   if (!result.value) return []
 
   if (
-    trainingStore.sessionId !== result.value.id
+    result.value.id!==trainingStore.sessionId
   ) {
     return []
   }
@@ -185,20 +187,24 @@ const highestScore = computed(() => {
   return Math.max(...repScores.value)
 })
 
-const duration = computed(() => {
-  if (!result.value) return 0
+const duration = computed<number>(() => {
+  if (!result.value) {
+    return 0
+  }
 
-  if (IS_MOCK_MODE) {
-    return trainingStore.elapsedMs
+  if (
+    IS_MOCK_MODE &&
+    result.value.id === trainingStore.sessionId
+  ) {
+    return Number(trainingStore.elapsedMs)
   }
 
   return Math.max(
     0,
-    result.value.ended_at -
-    result.value.started_at
+    Number(result.value.ended_at) -
+    Number(result.value.started_at)
   )
 })
-
 // 存档状态
 const saved = computed(() => {
   return IS_MOCK_MODE

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { setConnectionStatus } from '../stores/connection'
 import {
   ref,
   shallowRef,
@@ -24,6 +25,7 @@ import {
 
 import PoseCanvas from '../components/training/PoseCanvas.vue'
 import CameraView from '../components/training/CameraView.vue'
+import TrainingGoal from '../components/training/TrainingGoal.vue'
 
 import {
   IS_MOCK_MODE,
@@ -327,7 +329,7 @@ const socket = new TrainingSocket({
     if (disposed) return
 
     socketStatus.value = status
-
+    setConnectionStatus(status)
     if (
       status === 'connected' &&
       pendingStart.value
@@ -533,7 +535,7 @@ onUnmounted(() => {
 
   synchronizer.reset()
   socket.disconnect()
-
+  setConnectionStatus('disconnected')
   if (IS_MOCK_MODE) {
     if (trainingStore.status === 'running') {
       pauseTraining()
@@ -752,8 +754,15 @@ if (
                 }}
               </strong>
             </div>
-          </div>
+                    </div>
         </section>
+
+        <!-- 训练目标进度 -->
+        <TrainingGoal
+          :exercise="trainingStore.exercise"
+          :count="trainingStore.count"
+          :score="trainingStore.score"
+        />
 
         <!-- 实时反馈 -->
         <section class="card feedback-card">

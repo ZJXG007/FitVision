@@ -6,6 +6,7 @@ import ExerciseSelect from '../views/ExerciseSelect.vue'
 import Training from '../views/Training.vue'
 import TrainingResult from '../views/TrainingResult.vue'
 import History from '../views/History.vue'
+import TrainingPlan from '../views/TrainingPlan.vue'
 
 const routes = [
   {
@@ -37,6 +38,11 @@ const routes = [
     path: '/history',
     name: 'History',
     component: History
+  },
+  {
+    path: '/plans',
+    name: 'plans',
+    component: TrainingPlan
   }
 ]
 
