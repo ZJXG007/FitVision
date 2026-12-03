@@ -19,7 +19,7 @@ python -m unittest -v backend.test_app backend.test_training_session backend.tes
 
 ## 首轮深蹲联调
 
-1. 使用 `frontend-D` 的 `cc67e5f` 或后续提交启动前端，设置 `VITE_APP_MODE=real`、`VITE_API_BASE_URL=http://127.0.0.1:5000/api`、`VITE_WS_URL=ws://127.0.0.1:5000/ws/training`。
+1. 使用 `frontend-D` 的 `40448f9` 启动前端：`cd frontend`、`npm.cmd ci`、`npm.cmd run dev:real`。该版本通过 Vite 代理将 `/api` 和 `/ws` 转发至 `http://127.0.0.1:5000`。
 2. 前端目前用 `user_id: 1` 发起训练。启动后端后，在另一 PowerShell 运行 `Invoke-RestMethod http://127.0.0.1:5000/api/users/1` 检查用户是否存在。新建的空数据库可用下面的命令创建第一个用户：
 
    ```powershell
@@ -28,3 +28,4 @@ python -m unittest -v backend.test_app backend.test_training_session backend.tes
 
    确认返回的 `id` 是 `1`。如果数据库已有其他用户，D 需把前端目前写死的 `user_id: 1` 改为实际用户 ID。
 3. 在训练页选深蹲、开始、完成动作、结束。前端应使用 `training_ended.session.id` 调用 `GET /api/sessions/{id}`。重复结束或保存重试不应产生第二条历史记录。
+
