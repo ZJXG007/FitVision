@@ -7,10 +7,12 @@
 在 FitVision 项目根目录的 PowerShell 中运行：
 
 ```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m vision.main
+py -3.11 -m venv "$env:USERPROFILE\fitvision-venv"
+& "$env:USERPROFILE\fitvision-venv\Scripts\python.exe" -m pip install -r requirements.txt
+& "$env:USERPROFILE\fitvision-venv\Scripts\python.exe" -m vision.main
 ```
+
+请将虚拟环境放在纯英文路径下，避免 MediaPipe 在 Windows 上读取模型文件失败。若 Windows 用户目录含中文，请将上述命令中的虚拟环境路径统一换成你有写入权限的英文路径。项目仍可放在原目录。
 
 按 Q 或 Esc 退出。如果默认摄像头打不开，可加 `--camera 1`。加 `--json` 可在终端输出每帧数据。
 
