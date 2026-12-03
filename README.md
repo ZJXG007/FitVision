@@ -1,6 +1,34 @@
 # FitVision
 
-基于 MediaPipe 的 AI 智能健身与运动姿态评估系统。当前交付 A 的视觉模块及 A→B 接口。B 的动作算法、C 的 Flask/SQLite/WebSocket 和 D 的 Vue 前端在小组联调时接入。
+基于 MediaPipe 的 AI 智能健身与运动姿态评估系统。`integration/cd` 分支包含视觉、动作分析、Flask 后端和 Vue 前端，可用于整机联调。
+
+## Windows 整机联调
+
+请使用 **Python 3.11（64 位）**。已验证 `mediapipe==0.10.21` 无法在 Python 3.14 环境安装。以下命令在项目根目录的 PowerShell 中执行：
+
+```powershell
+py -3.11 -m venv "$env:USERPROFILE\fitvision-venv"
+& "$env:USERPROFILE\fitvision-venv\Scripts\python.exe" -m pip install -r requirements.txt
+& "$env:USERPROFILE\fitvision-venv\Scripts\python.exe" -m backend.app
+```
+
+后端启动后，另开 PowerShell，在 `frontend` 目录运行：
+
+```powershell
+cd frontend
+npm.cmd ci
+npm.cmd run dev:real
+```
+
+前端通常位于 `http://127.0.0.1:5173/`，后端 REST 地址为 `http://127.0.0.1:5000/api`，WebSocket 地址为 `ws://127.0.0.1:5000/ws/training`。真实模式通过 Vite 代理连接后端；后端和前端应在同一台电脑上按默认配置运行。
+
+前端当前以 `user_id=1` 开始训练。先访问 `http://127.0.0.1:5000/api/users/1` 检查用户；新数据库可执行以下命令创建第一个用户，并确认返回的 `id` 为 `1`：
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:5000/api/users -Method Post -ContentType 'application/json' -Body '{"name":"FitVision联调用户","age":20,"height_cm":170,"weight_kg":65}'
+```
+
+虚拟环境请放在纯英文路径下，避免 MediaPipe 在 Windows 上读取模型文件失败。如果 Windows 用户目录含中文，请将虚拟环境路径改成有写入权限的英文路径。
 
 ## Windows 启动视觉演示
 
