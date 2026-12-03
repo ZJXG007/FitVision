@@ -92,4 +92,4 @@ C 独占摄像头，调用 `vision.main.pose_frames()`。A 返回未镜像的 BG
 - D：上述 REST 字段是否足够；确认 JPEG Base64 同消息传输、未镜像显示和骨骼叠加；开始、暂停、恢复、结束的交互；断开后是否保留部分成绩。
 
 ## B 模块已确认的调用约定（2026-12-02）
-每次 start 新建 ExerciseAnalyzer(exercise)；逐帧调用 analyze(pose)，直接转发完整 analysis。暂停和恢复分别调用 pause()/resume()。frame_id、timestamp 直接取 B 的输出；次数统一用 count。结束时调用 build_session_payload(training_id, user_id, started_at, ended_at)，将其结果保存到 /api/sessions。同一 training_id 重试仍只保存一条记录。意外断开释放摄像头，首轮不保存为完整训练。B 代码尚未进入本分支，接入测试使用模拟分析器。
+每次 start 新建 ExerciseAnalyzer(exercise)；逐帧调用 analyze(pose)，直接转发完整 analysis。暂停和恢复分别调用 pause()/resume()。frame_id、timestamp 直接取 B 的输出；次数统一用 count。结束时调用 build_session_payload(training_id, user_id, started_at, ended_at)，将其结果保存到 /api/sessions。同一 training_id 重试仍只保存一条记录。意外断开释放摄像头，首轮不保存为完整训练。B 的 `analysis/` 已通过 PR #2 合入 `master`，并在 C 分支验证可导入；真实摄像头与前端页面仍待联调。
