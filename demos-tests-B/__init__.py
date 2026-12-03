@@ -1,0 +1,1 @@
+"""FitVision B test suite."""
