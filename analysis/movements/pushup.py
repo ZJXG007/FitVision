@@ -58,6 +58,7 @@ class PushupAnalyzer(MovementStateMachine):
         return MovementMeasurement(
             ready=True,
             primary_angle=primary,
+            primary_metric="elbow_angle",
             metrics={
                 "elbow_angle": primary,
                 "left_elbow_angle": left,
@@ -67,6 +68,11 @@ class PushupAnalyzer(MovementStateMachine):
             },
             findings=tuple(findings),
             quality_score=quality,
+            score_components={
+                "depth": depth,
+                "straightness": straightness,
+                "symmetry": symmetry,
+            },
         )
 
     def _live_score(self, measurement: MovementMeasurement) -> float:
@@ -82,3 +88,32 @@ class PushupAnalyzer(MovementStateMachine):
     ) -> int:
         consistency_penalty = min(15, max(0, len(findings) - 2) * 4)
         return clamp_score(deepest.quality_score - consistency_penalty)
+
+    def _score_robust_measurement(
+        self,
+        measurement: MovementMeasurement,
+    ) -> tuple[float, dict[str, float]]:
+        metrics = measurement.metrics
+        primary = measurement.primary_angle
+        if primary is None:
+            return measurement.quality_score, dict(measurement.score_components)
+        alignment = metrics.get("body_alignment_angle")
+        difference = metrics.get("elbow_difference")
+        depth = score_in_range(primary, 80, 95, 40)
+        straightness = score_in_range(alignment, 165, 180, 30)
+        symmetry = (
+            100.0
+            if difference is None
+            else max(0.0, 100.0 - difference / 50.0 * 100.0)
+        )
+        components = {
+            "depth": depth,
+            "straightness": straightness,
+            "symmetry": symmetry,
+        }
+        quality = weighted_score(
+            depth=(depth, 0.5),
+            straightness=(straightness, 0.35),
+            symmetry=(symmetry, 0.15),
+        )
+        return quality, components

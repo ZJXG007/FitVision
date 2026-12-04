@@ -86,6 +86,10 @@ analyzer.reset()                       # 清空次数、分数和逐次动作明
 关节缺失时 `ready=false`、`reason` 给出中文原因，不推进动作状态、也不增加
 次数。暂停时 `analyze()` 返回上一结果且 `paused=true`，不增加 `frame_id`。
 
+动作完成时，`rep_score`、`tips`、`metrics` 和 `issues` 使用同一组稳健低位
+评价，不再混用站起瞬间的指标。稳健评价会先过滤帧间角度突跳，再取最低阶段
+最多 5 帧的中位数。
+
 ## 3. B→C 训练汇总
 
 ```python
@@ -112,7 +116,7 @@ payload = analyzer.build_session_payload(
 
 该字典可直接作为 C 的 `POST /api/sessions` JSON。综合分优先取所有有效
 重复得分的平均分；未完成重复时取有效帧平均分。`tips` 取出现频率最高的
-三条建议。
+三条已完成动作建议，不收集下降途中的瞬时提示。
 
 ## 4. C 的 WebSocket 调用位置
 

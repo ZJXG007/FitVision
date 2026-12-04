@@ -2,7 +2,7 @@
 
 ## 测试环境
 
-- 日期：2026-12-02
+- 日期：2026-12-04
 - 运行方式：Python `unittest`
 - 测试输入：按 A 接口构造的合成姿态帧，以及非正方形画面坐标测试
 
@@ -11,10 +11,10 @@
 | 测试类别 | 内容 | 预期 |
 | --- | --- | --- |
 | 关节角 | 直角、非正方形画面、无效关键点、竖直方向 | 角度准确，异常不产生 NaN |
-| 深蹲 | 完整重复、半程不计数、前倾纠正 | 次数和提示正确 |
+| 深蹲 | 完整重复、半程不计数、前倾纠正、突跳过滤、过深提示 | 次数、稳健评分和提示一致 |
 | 俯卧撑 | 完整重复、身体不直、关节阶段 | 次数和提示正确 |
 | 弓步 | 两侧必须均站起、前腿识别 | 不提前计数 |
-| 分析器 | 暂停、恢复、汇总字段、动作明细、非法动作 | 状态与 C 接口正确 |
+| 分析器 | 暂停、恢复、汇总字段、稳健明细、汇总提示、非法动作 | 状态与 C 接口正确 |
 | 动作提示 | 合成深蹲/俯卧撑/弓步分类 | 三类均可识别 |
 
 执行命令：
@@ -25,7 +25,7 @@ python -m unittest discover -s tests -v
 
 ## 实测结果
 
-2026-12-02 在当前工作区执行，**17 项测试全部通过**；
+2026-12-04 在当前工作区执行，**20 项测试全部通过**；
 `compileall` 语法检查通过：
 
 ```text
@@ -33,12 +33,14 @@ test_frame_result_is_strict_json_and_reports_missing_joints ... ok
 test_pause_does_not_count_or_advance_frames ... ok
 test_report_contains_rep_metrics ... ok
 test_session_payload_matches_c_backend_contract ... ok
+test_session_tips_use_completed_rep_findings_not_transient_shallow ... ok
 test_unsupported_exercise_is_rejected ... ok
 test_invalid_landmark_returns_none ... ok
 test_non_square_frame_uses_pixel_coordinates ... ok
 test_right_angle ... ok
 test_upright_lean_is_zero ... ok
 test_classifier_distinguishes_three_synthetic_poses ... ok
+test_isolated_angle_spike_is_filtered_from_rep_score ... ok
 test_lunge_requires_both_legs_to_return_up ... ok
 test_partial_squat_is_not_counted ... ok
 test_pushup_counts_and_flags_broken_body_line ... ok
@@ -46,11 +48,25 @@ test_pushup_uses_one_visible_body_side_as_fallback ... ok
 test_reached_depth_does_not_keep_transient_shallow_tip ... ok
 test_squat_correction_for_forward_lean ... ok
 test_squat_counts_only_full_repetition ... ok
+test_sustained_overdeep_squat_has_consistent_correction ... ok
 
-Ran 17 tests
+Ran 20 tests
 OK
 compileall: OK
 ```
+
+使用真实采集的 ID=3 深蹲日志进行 924 帧重放：
+
+```text
+四次稳健评分：90、49、62、73
+综合评分：69
+第 2 次过滤单帧突跳：2 个
+提示：双腿屈曲不一致、下蹲过深
+```
+
+每次动作均输出 `lowest_frame_id`、`lowest_timestamp`、
+`score_components`、`score_penalty`、`issues` 和
+`filtered_jump_count`，可直接用于录像复盘。
 
 `build_session_payload()` 的字段和类型已逐项对齐 C 的
 `POST /api/sessions` 校验：`training_id` 非空字符串、`user_id` 正整数、

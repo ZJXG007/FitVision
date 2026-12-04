@@ -34,6 +34,28 @@ class MovementTest(unittest.TestCase):
         self.assertNotIn("深度不足", " ".join(results[-1]["tips"]))
         self.assertIn("动作完成标准", " ".join(results[-1]["tips"]))
 
+    def test_isolated_angle_spike_is_filtered_from_rep_score(self):
+        analyzer, results = self.run_sequence(
+            "squat", make_squat_pose, [170, 100, 30, 100, 170]
+        )
+        record = analyzer.movement.rep_history[0]
+        self.assertEqual(analyzer.movement.count, 1)
+        self.assertGreaterEqual(results[-1]["rep_score"], 90)
+        self.assertGreaterEqual(record["lowest_angle"], 90)
+        self.assertGreaterEqual(record["filtered_jump_count"], 1)
+        self.assertIn("动作完成标准", " ".join(results[-1]["tips"]))
+
+    def test_sustained_overdeep_squat_has_consistent_correction(self):
+        analyzer, results = self.run_sequence(
+            "squat", make_squat_pose, [170, 100, 70, 65, 70, 170]
+        )
+        record = analyzer.movement.rep_history[0]
+        self.assertEqual(analyzer.movement.count, 1)
+        self.assertIn("SQUAT_DEPTH_EXCESSIVE", record["issues"])
+        self.assertIn("下蹲过深", " ".join(results[-1]["tips"]))
+        self.assertLess(results[-1]["metrics"]["knee_angle"], 85)
+        self.assertLess(results[-1]["rep_score"], 90)
+
     def test_squat_correction_for_forward_lean(self):
         analyzer = ExerciseAnalyzer("squat")
         result = analyzer.analyze(make_squat_pose(90, torso_lean=45))
