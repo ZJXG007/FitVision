@@ -22,10 +22,48 @@ class SquatAnalyzer(MovementStateMachine):
     down_threshold = 110.0
     up_threshold = 158.0
 
+    def reset(self) -> None:
+        super().reset()
+        self._standing_hip_height: float | None = None
+        self._low_hip_frames = 0
+
+    def _can_enter_down(self, measurement: MovementMeasurement) -> bool:
+        height = measurement.metrics.get("hip_height")
+        angle_down = super()._can_enter_down(measurement)
+        if height is None or measurement.primary_angle is None:
+            return angle_down
+        standing = self._standing_hip_height
+        if measurement.primary_angle >= self.up_threshold and height > 0:
+            if standing is None or height >= 0.88 * standing:
+                self._standing_hip_height = (
+                    height if standing is None else 0.95 * standing + 0.05 * height
+                )
+        if standing is None:
+            return angle_down
+
+        # From the front, the projected knee angle can stay nearly straight
+        # even when the hips visibly descend. Require sustained vertical motion.
+        if height <= 0.60 * standing:
+            self._low_hip_frames += 1
+        else:
+            self._low_hip_frames = 0
+        if self._low_hip_frames >= 3 or (angle_down and height <= 0.80 * standing):
+            self._low_hip_frames = 0
+            return True
+        return False
+
+    def _can_return_up(self, measurement: MovementMeasurement) -> bool:
+        height = measurement.metrics.get("hip_height")
+        standing = self._standing_hip_height
+        return super()._can_return_up(measurement) and (
+            standing is None or height is None or height >= 0.88 * standing
+        )
+
     def _measure(self, pose: Mapping[str, Any]) -> MovementMeasurement:
         left = landmark_angle(pose, "left_hip", "left_knee", "left_ankle")
         right = landmark_angle(pose, "right_hip", "right_knee", "right_ankle")
         if left is None or right is None:
+            self._low_hip_frames = 0
             return MovementMeasurement(
                 ready=False,
                 reason="左右腿髋、膝、踝关键点需同时有效，请调整取景让双腿完整入镜",
@@ -35,6 +73,14 @@ class SquatAnalyzer(MovementStateMachine):
 
         shoulder = pair_midpoint(pose, "left_shoulder", "right_shoulder")
         hip = pair_midpoint(pose, "left_hip", "right_hip")
+        ankles = pair_midpoint(pose, "left_ankle", "right_ankle")
+        frame_height = pose.get("frame_height")
+        hip_height = (
+            float(ankles[1] - hip[1]) / frame_height
+            if hip is not None and ankles is not None
+            and isinstance(frame_height, (int, float)) and frame_height > 0
+            else None
+        )
         torso_lean = (
             angle_from_vertical(shoulder, hip)
             if shoulder is not None and hip is not None
@@ -77,6 +123,7 @@ class SquatAnalyzer(MovementStateMachine):
             "knee_difference": difference,
             "torso_lean_degrees": torso_lean,
             "knee_ankle_width_ratio": knee_ratio,
+            "hip_height": hip_height,
         }
         return MovementMeasurement(
             ready=True,

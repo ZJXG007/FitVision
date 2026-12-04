@@ -85,12 +85,11 @@ class MovementStateMachine(ABC):
         rep_completed = False
         rep_score: int | None = None
         rep_index: int | None = None
-        angle = measurement.primary_angle
         started_down = False
         result_metrics = measurement.metrics
         result_issues = [item.code for item in measurement.findings]
 
-        if self.phase == "up" and angle <= self.down_threshold:
+        if self.phase == "up" and self._can_enter_down(measurement):
             self.phase = "down"
             self._start_rep(measurement, frame_id)
             started_down = True
@@ -394,6 +393,12 @@ class MovementStateMachine(ABC):
         return bool(
             measurement.primary_angle is not None
             and measurement.primary_angle >= self.up_threshold
+        )
+
+    def _can_enter_down(self, measurement: MovementMeasurement) -> bool:
+        return (
+            measurement.primary_angle is not None
+            and measurement.primary_angle <= self.down_threshold
         )
 
     @abstractmethod

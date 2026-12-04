@@ -26,6 +26,22 @@ class MovementTest(unittest.TestCase):
         self.assertEqual(analyzer.movement.count, 0)
         self.assertFalse(any(result["rep_completed"] for result in results))
 
+    def test_squat_counts_sustained_hip_motion_when_front_view_angle_stays_high(self):
+        analyzer = ExerciseAnalyzer("squat")
+
+        def analyze(scale, timestamp):
+            pose = make_squat_pose(170, timestamp=timestamp)
+            for side in ("left", "right"):
+                ankle_y = pose["landmarks"][f"{side}_ankle"]["y"]
+                for joint in ("hip", "knee"):
+                    point = pose["landmarks"][f"{side}_{joint}"]
+                    point["y"] = ankle_y + scale * (point["y"] - ankle_y)
+            return analyzer.analyze(pose)
+
+        scales = [1, 0.5, 1] + [0.5, 0.5, 0.5, 1, 1, 1] * 3
+        results = [analyze(scale, 1_000 + i * 100) for i, scale in enumerate(scales)]
+        self.assertEqual([r["count"] for r in results if r["rep_completed"]], [1, 2, 3])
+
     def test_brief_up_spike_does_not_create_duplicate_count(self):
         analyzer, results = self.run_sequence(
             "squat",
