@@ -26,6 +26,8 @@ class _RobustRep:
     frame_id: int | None
     timestamp: int | None
     filtered_jump_count: int
+    valid_depth_frames: int
+    data_reliable: bool
 
 
 class MovementStateMachine(ABC):
@@ -40,6 +42,9 @@ class MovementStateMachine(ABC):
     up_threshold = 0.0
     max_angle_jump = 45.0
     robust_low_window = 5
+    min_robust_samples = 3
+    up_confirm_frames = 3
+    min_up_hold_ms = 100
 
     def __init__(self) -> None:
         self.reset()
@@ -53,6 +58,8 @@ class MovementStateMachine(ABC):
         self._deepest: MovementMeasurement | None = None
         self._rep_samples: list[_RepSample] = []
         self._rep_findings: dict[str, Finding] = {}
+        self._up_confirm_count = 0
+        self._up_confirm_started_at: int | None = None
         self._timestamp: int | None = None
 
     def process(
@@ -64,6 +71,7 @@ class MovementStateMachine(ABC):
         self._timestamp = timestamp if isinstance(timestamp, int) else None
         measurement = self._measure(pose)
         if not measurement.ready or measurement.primary_angle is None:
+            self._reset_up_confirmation()
             reason = measurement.reason or "关键关节未完整进入画面"
             return self._result(
                 reason=reason,
@@ -87,12 +95,18 @@ class MovementStateMachine(ABC):
             self._start_rep(measurement, frame_id)
             started_down = True
         elif self.phase == "down":
-            if self._can_return_up(measurement):
+            if self._confirm_up(measurement):
                 robust = self._robust_rep()
                 rep_findings = {
                     item.code: item
                     for item in self._findings_for_rep(robust.measurement)
                 }
+                if not robust.data_reliable:
+                    rep_findings["POSE_DATA_INSUFFICIENT"] = Finding(
+                        "POSE_DATA_INSUFFICIENT",
+                        "下蹲阶段有效关键点帧不足，请调整取景后重做本组",
+                        0,
+                    )
                 rep_score = self._score_rep(robust.measurement, rep_findings)
                 self.count += 1
                 rep_index = self.count
@@ -124,12 +138,15 @@ class MovementStateMachine(ABC):
                         "issues": [item.code for item in rep_findings.values()],
                         "tips": list(rep_tips),
                         "filtered_jump_count": robust.filtered_jump_count,
+                        "valid_depth_frames": robust.valid_depth_frames,
+                        "data_reliable": robust.data_reliable,
                     }
                 )
                 self.phase = "up"
                 self._deepest = None
                 self._rep_samples = []
                 self._rep_findings = {}
+                self._reset_up_confirmation()
                 rep_completed = True
                 result_metrics = robust.measurement.metrics
                 result_issues = [item.code for item in rep_findings.values()]
@@ -164,7 +181,30 @@ class MovementStateMachine(ABC):
         self._deepest = measurement
         self._rep_samples = []
         self._rep_findings = {}
+        self._reset_up_confirmation()
         self._track_rep(measurement, frame_id)
+
+    def _reset_up_confirmation(self) -> None:
+        self._up_confirm_count = 0
+        self._up_confirm_started_at = None
+
+    def _confirm_up(self, measurement: MovementMeasurement) -> bool:
+        if not self._can_return_up(measurement):
+            self._reset_up_confirmation()
+            return False
+        if self._up_confirm_count == 0:
+            self._up_confirm_started_at = self._timestamp
+        self._up_confirm_count += 1
+        held_ms = (
+            self._timestamp - self._up_confirm_started_at
+            if self._timestamp is not None
+            and self._up_confirm_started_at is not None
+            else 0
+        )
+        return (
+            self._up_confirm_count >= self.up_confirm_frames
+            and held_ms >= self.min_up_hold_ms
+        )
 
     def _track_rep(
         self,
@@ -210,6 +250,8 @@ class MovementStateMachine(ABC):
                 frame_id=None,
                 timestamp=self._timestamp,
                 filtered_jump_count=0,
+                valid_depth_frames=len(samples),
+                data_reliable=len(samples) >= self.min_robust_samples,
             )
 
         angles = [
@@ -294,6 +336,8 @@ class MovementStateMachine(ABC):
             frame_id=representative.frame_id,
             timestamp=representative.timestamp,
             filtered_jump_count=filtered_jump_count,
+            valid_depth_frames=len(samples),
+            data_reliable=len(samples) >= self.min_robust_samples,
         )
 
     def _findings_for_rep(

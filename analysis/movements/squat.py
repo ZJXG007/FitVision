@@ -25,14 +25,13 @@ class SquatAnalyzer(MovementStateMachine):
     def _measure(self, pose: Mapping[str, Any]) -> MovementMeasurement:
         left = landmark_angle(pose, "left_hip", "left_knee", "left_ankle")
         right = landmark_angle(pose, "right_hip", "right_knee", "right_ankle")
-        if left is None and right is None:
+        if left is None or right is None:
             return MovementMeasurement(
                 ready=False,
-                reason="髋、膝、踝关键点不完整，请让双腿完整进入画面",
+                reason="左右腿髋、膝、踝关键点需同时有效，请调整取景让双腿完整入镜",
             )
-        available = [value for value in (left, right) if value is not None]
-        primary = min(available)
-        difference = abs(left - right) if left is not None and right is not None else None
+        primary = min(left, right)
+        difference = abs(left - right)
 
         shoulder = pair_midpoint(pose, "left_shoulder", "right_shoulder")
         hip = pair_midpoint(pose, "left_hip", "right_hip")
