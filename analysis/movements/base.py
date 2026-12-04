@@ -2,12 +2,32 @@
 
 from __future__ import annotations
 
+import math
+import statistics
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from ..models import Finding, MovementMeasurement
 from ..scoring import clamp_score
+
+
+@dataclass(frozen=True)
+class _RepSample:
+    measurement: MovementMeasurement
+    frame_id: int | None
+    timestamp: int | None
+
+
+@dataclass(frozen=True)
+class _RobustRep:
+    measurement: MovementMeasurement
+    frame_id: int | None
+    timestamp: int | None
+    filtered_jump_count: int
+    valid_depth_frames: int
+    data_reliable: bool
 
 
 class MovementStateMachine(ABC):
@@ -20,6 +40,11 @@ class MovementStateMachine(ABC):
     exercise = ""
     down_threshold = 0.0
     up_threshold = 0.0
+    max_angle_jump = 45.0
+    robust_low_window = 5
+    min_robust_samples = 3
+    up_confirm_frames = 3
+    min_up_hold_ms = 100
 
     def __init__(self) -> None:
         self.reset()
@@ -31,14 +56,22 @@ class MovementStateMachine(ABC):
         self.rep_scores: list[int] = []
         self.rep_history: list[dict[str, Any]] = []
         self._deepest: MovementMeasurement | None = None
+        self._rep_samples: list[_RepSample] = []
         self._rep_findings: dict[str, Finding] = {}
+        self._up_confirm_count = 0
+        self._up_confirm_started_at: int | None = None
         self._timestamp: int | None = None
 
-    def process(self, pose: Mapping[str, Any]) -> dict[str, Any]:
+    def process(
+        self,
+        pose: Mapping[str, Any],
+        frame_id: int | None = None,
+    ) -> dict[str, Any]:
         timestamp = pose.get("timestamp")
         self._timestamp = timestamp if isinstance(timestamp, int) else None
         measurement = self._measure(pose)
         if not measurement.ready or measurement.primary_angle is None:
+            self._reset_up_confirmation()
             reason = measurement.reason or "关键关节未完整进入画面"
             return self._result(
                 reason=reason,
@@ -53,20 +86,37 @@ class MovementStateMachine(ABC):
         rep_score: int | None = None
         rep_index: int | None = None
         angle = measurement.primary_angle
+        started_down = False
+        result_metrics = measurement.metrics
+        result_issues = [item.code for item in measurement.findings]
 
         if self.phase == "up" and angle <= self.down_threshold:
             self.phase = "down"
-            self._start_rep(measurement)
+            self._start_rep(measurement, frame_id)
+            started_down = True
         elif self.phase == "down":
-            self._track_rep(measurement)
-            if self._can_return_up(measurement):
-                deepest = self._deepest or measurement
-                rep_score = self._score_rep(deepest, self._rep_findings)
+            if self._confirm_up(measurement):
+                robust = self._robust_rep()
+                rep_findings = {
+                    item.code: item
+                    for item in self._findings_for_rep(robust.measurement)
+                }
+                if not robust.data_reliable:
+                    rep_findings["POSE_DATA_INSUFFICIENT"] = Finding(
+                        "POSE_DATA_INSUFFICIENT",
+                        "下蹲阶段有效关键点帧不足，请调整取景后重做本组",
+                        0,
+                    )
+                rep_score = self._score_rep(robust.measurement, rep_findings)
                 self.count += 1
                 rep_index = self.count
-                rep_tips = [item.message for item in self._rep_findings.values()]
+                rep_tips = [item.message for item in rep_findings.values()]
                 if not rep_tips:
-                    rep_tips = ["动作完成标准，继续保持"]
+                    rep_tips = (
+                        ["动作完成标准，继续保持"]
+                        if rep_score >= 80
+                        else ["动作完成质量偏低，请检查动作幅度和左右平衡"]
+                    )
                 self.rep_scores.append(rep_score)
                 self.last_rep_score = rep_score
                 self.rep_history.append(
@@ -74,18 +124,35 @@ class MovementStateMachine(ABC):
                         "index": rep_index,
                         "timestamp": self._timestamp,
                         "score": rep_score,
-                        "lowest_angle": round(deepest.primary_angle or 0.0, 1),
-                        "metrics": self._rounded_metrics(deepest.metrics),
+                        "score_penalty": 100 - rep_score,
+                        "lowest_angle": round(
+                            robust.measurement.primary_angle or 0.0, 1
+                        ),
+                        "lowest_frame_id": robust.frame_id,
+                        "lowest_timestamp": robust.timestamp,
+                        "metrics": self._rounded_metrics(robust.measurement.metrics),
+                        "score_components": {
+                            key: round(value, 1)
+                            for key, value in robust.measurement.score_components.items()
+                        },
+                        "issues": [item.code for item in rep_findings.values()],
                         "tips": list(rep_tips),
+                        "filtered_jump_count": robust.filtered_jump_count,
+                        "valid_depth_frames": robust.valid_depth_frames,
+                        "data_reliable": robust.data_reliable,
                     }
                 )
                 self.phase = "up"
                 self._deepest = None
+                self._rep_samples = []
                 self._rep_findings = {}
+                self._reset_up_confirmation()
                 rep_completed = True
+                result_metrics = robust.measurement.metrics
+                result_issues = [item.code for item in rep_findings.values()]
 
-        if self.phase == "down" and not rep_completed:
-            self._track_rep(measurement)
+        if self.phase == "down" and not rep_completed and not started_down:
+            self._track_rep(measurement, frame_id)
 
         if rep_completed:
             tips = self.rep_history[-1]["tips"]
@@ -97,8 +164,8 @@ class MovementStateMachine(ABC):
         return self._result(
             reason="",
             tips=tips,
-            issues=[item.code for item in measurement.findings],
-            metrics=measurement.metrics,
+            issues=result_issues,
+            metrics=result_metrics,
             ready=True,
             score=score,
             rep_completed=rep_completed,
@@ -106,11 +173,56 @@ class MovementStateMachine(ABC):
             rep_index=rep_index,
         )
 
-    def _start_rep(self, measurement: MovementMeasurement) -> None:
+    def _start_rep(
+        self,
+        measurement: MovementMeasurement,
+        frame_id: int | None,
+    ) -> None:
         self._deepest = measurement
-        self._rep_findings = {item.code: item for item in measurement.findings}
+        self._rep_samples = []
+        self._rep_findings = {}
+        self._reset_up_confirmation()
+        self._track_rep(measurement, frame_id)
 
-    def _track_rep(self, measurement: MovementMeasurement) -> None:
+    def _reset_up_confirmation(self) -> None:
+        self._up_confirm_count = 0
+        self._up_confirm_started_at = None
+
+    def _confirm_up(self, measurement: MovementMeasurement) -> bool:
+        if not self._can_return_up(measurement):
+            self._reset_up_confirmation()
+            return False
+        if self._up_confirm_count == 0:
+            self._up_confirm_started_at = self._timestamp
+        self._up_confirm_count += 1
+        held_ms = (
+            self._timestamp - self._up_confirm_started_at
+            if self._timestamp is not None
+            and self._up_confirm_started_at is not None
+            else 0
+        )
+        return (
+            self._up_confirm_count >= self.up_confirm_frames
+            and held_ms >= self.min_up_hold_ms
+        )
+
+    def _track_rep(
+        self,
+        measurement: MovementMeasurement,
+        frame_id: int | None,
+    ) -> None:
+        if (
+            measurement.ready
+            and measurement.primary_angle is not None
+            and measurement.primary_angle <= self.down_threshold
+        ):
+            self._rep_samples.append(
+                _RepSample(
+                    measurement=measurement,
+                    frame_id=frame_id,
+                    timestamp=self._timestamp,
+                )
+            )
         if (
             self._deepest is None
             or measurement.primary_angle is not None
@@ -118,12 +230,127 @@ class MovementStateMachine(ABC):
             and measurement.primary_angle < self._deepest.primary_angle
         ):
             self._deepest = measurement
-            # A repetition is evaluated at its deepest point. This prevents a
-            # transient "too shallow" warning during descent from being kept
-            # after the user subsequently reaches the target depth.
-            self._rep_findings = {
-                finding.code: finding for finding in measurement.findings
-            }
+
+    def _robust_rep(self) -> _RobustRep:
+        """Build a repetition score from a robust bottom-stage sample.
+
+        A three-sample median suppresses isolated tracking spikes. The lowest
+        five remaining angle samples are then selected and their median is
+        used as the representative bottom angle. This avoids letting one bad
+        MediaPipe frame decide the entire repetition score.
+        """
+
+        samples = self._rep_samples
+        if not samples:
+            fallback = self._deepest
+            if fallback is None:
+                raise RuntimeError("cannot score a repetition without measurements")
+            return _RobustRep(
+                measurement=fallback,
+                frame_id=None,
+                timestamp=self._timestamp,
+                filtered_jump_count=0,
+                valid_depth_frames=len(samples),
+                data_reliable=len(samples) >= self.min_robust_samples,
+            )
+
+        angles = [
+            float(sample.measurement.primary_angle)
+            for sample in samples
+            if sample.measurement.primary_angle is not None
+        ]
+        candidates: list[tuple[int, float]] = []
+        filtered_jump_count = 0
+        for index, raw_angle in enumerate(angles):
+            if len(angles) >= 3:
+                start = min(max(0, index - 1), len(angles) - 3)
+            else:
+                start = 0
+            stop = min(len(angles), start + 3)
+            local_median = statistics.median(angles[start:stop])
+            if abs(raw_angle - local_median) > self.max_angle_jump:
+                filtered_jump_count += 1
+                continue
+            candidates.append((index, local_median))
+        if not candidates:
+            candidates = [(index, angle) for index, angle in enumerate(angles)]
+
+        selected = sorted(candidates, key=lambda item: item[1])[
+            : self.robust_low_window
+        ]
+        robust_angle = statistics.median(item[1] for item in selected)
+        representative_index, _ = min(
+            selected,
+            key=lambda item: abs(item[1] - robust_angle),
+        )
+        representative = samples[representative_index]
+
+        metrics: dict[str, Any] = dict(representative.measurement.metrics)
+        for key in metrics:
+            values = []
+            for sample_index, _ in selected:
+                value = samples[sample_index].measurement.metrics.get(key)
+                if (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and math.isfinite(value)
+                ):
+                    values.append(float(value))
+            if values:
+                metrics[key] = statistics.median(values)
+        metrics[representative.measurement.primary_metric] = robust_angle
+
+        components: dict[str, float] = {}
+        component_keys = {
+            key
+            for sample_index, _ in selected
+            for key in samples[sample_index].measurement.score_components
+        }
+        for key in component_keys:
+            values = [
+                float(samples[sample_index].measurement.score_components[key])
+                for sample_index, _ in selected
+                if key in samples[sample_index].measurement.score_components
+            ]
+            if values:
+                components[key] = statistics.median(values)
+
+        quality = statistics.median(
+            samples[sample_index].measurement.quality_score
+            for sample_index, _ in selected
+        )
+        robust_measurement = MovementMeasurement(
+            ready=True,
+            primary_angle=robust_angle,
+            primary_metric=representative.measurement.primary_metric,
+            metrics=metrics,
+            findings=representative.measurement.findings,
+            quality_score=quality,
+            score_components=components,
+        )
+        quality, components = self._score_robust_measurement(robust_measurement)
+        robust_measurement.quality_score = quality
+        robust_measurement.score_components = components
+        return _RobustRep(
+            measurement=robust_measurement,
+            frame_id=representative.frame_id,
+            timestamp=representative.timestamp,
+            filtered_jump_count=filtered_jump_count,
+            valid_depth_frames=len(samples),
+            data_reliable=len(samples) >= self.min_robust_samples,
+        )
+
+    def _findings_for_rep(
+        self,
+        measurement: MovementMeasurement,
+    ) -> tuple[Finding, ...]:
+        return measurement.findings
+
+    def _score_robust_measurement(
+        self,
+        measurement: MovementMeasurement,
+    ) -> tuple[float, dict[str, float]]:
+        return measurement.quality_score, dict(measurement.score_components)
 
     def _result(
         self,

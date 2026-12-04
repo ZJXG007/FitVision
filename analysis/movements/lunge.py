@@ -67,6 +67,7 @@ class LungeAnalyzer(MovementStateMachine):
         return MovementMeasurement(
             ready=True,
             primary_angle=primary,
+            primary_metric="front_knee_angle",
             metrics={
                 "front_knee_angle": primary,
                 "left_knee_angle": left,
@@ -77,6 +78,11 @@ class LungeAnalyzer(MovementStateMachine):
             },
             findings=tuple(findings),
             quality_score=quality,
+            score_components={
+                "depth": depth,
+                "posture": posture,
+                "shin": shin,
+            },
         )
 
     def _can_return_up(self, measurement: MovementMeasurement) -> bool:
@@ -98,3 +104,28 @@ class LungeAnalyzer(MovementStateMachine):
     ) -> int:
         consistency_penalty = min(15, max(0, len(findings) - 2) * 4)
         return clamp_score(deepest.quality_score - consistency_penalty)
+
+    def _score_robust_measurement(
+        self,
+        measurement: MovementMeasurement,
+    ) -> tuple[float, dict[str, float]]:
+        metrics = measurement.metrics
+        primary = measurement.primary_angle
+        if primary is None:
+            return measurement.quality_score, dict(measurement.score_components)
+        torso_lean = metrics.get("torso_lean_degrees")
+        shin_lean = metrics.get("shin_lean_degrees")
+        depth = score_in_range(primary, 85, 100, 45)
+        posture = score_low_is_better(torso_lean, 18, 35)
+        shin = score_low_is_better(shin_lean, 30, 35)
+        components = {
+            "depth": depth,
+            "posture": posture,
+            "shin": shin,
+        }
+        quality = weighted_score(
+            depth=(depth, 0.58),
+            posture=(posture, 0.27),
+            shin=(shin, 0.15),
+        )
+        return quality, components
