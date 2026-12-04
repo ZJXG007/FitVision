@@ -28,6 +28,17 @@ npm.cmd run dev:real
 Invoke-RestMethod -Uri http://127.0.0.1:5000/api/users -Method Post -ContentType 'application/json' -Body '{"name":"FitVision联调用户","age":20,"height_cm":170,"weight_kg":65}'
 ```
 
+### 临时评分采集
+
+仅复测时，在启动后端的同一个 PowerShell 窗口先设置采集目录，再运行后端：
+
+```powershell
+$env:FITVISION_CAPTURE_DIR = 'D:\FitVision-capture'
+& "$env:USERPROFILE\fitvision-venv\Scripts\python.exe" -m backend.app
+```
+
+每次新训练以 `training_id` 为文件名前缀，生成 `*-updates.jsonl`（每个 `training_update` 一行，含完整 `pose` 和 `analysis`，无 JPEG）。正常结束后另生成 `*-report.json`（含 `rep_scores`、`reps_detail`）、`*-training-ended.json`、`*-session.json`。四个文件应与同次录屏一起交给 B。旧训练的逐帧数据无法补录；未正常结束的训练可能只有 JSONL。退出采集模式可在启动前运行 `Remove-Item Env:FITVISION_CAPTURE_DIR`。
+
 虚拟环境请放在纯英文路径下，避免 MediaPipe 在 Windows 上读取模型文件失败。如果 Windows 用户目录含中文，请将虚拟环境路径改成有写入权限的英文路径。
 
 ## Windows 启动视觉演示

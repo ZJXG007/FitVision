@@ -1,6 +1,8 @@
 """WebSocket training protocol. One socket owns one camera and analyzer."""
 import base64
 import json
+import os
+from pathlib import Path
 
 from .training_session import TrainingSession
 
@@ -28,12 +30,17 @@ def handle_training_socket(ws, app, analyzer_factory=None, frame_factory=None, e
     frame_factory = frame_factory or default_frames
     encode_frame = encode_frame or default_encode
     session = None
+    capture = None
+    capture_path = os.environ.get("FITVISION_CAPTURE_DIR")
 
     def send(message):
         ws.send(json.dumps(message, ensure_ascii=False, allow_nan=False))
 
     def send_frame(frame, message):
         # JPEG and pose share training_id/frame_id/timestamp in one message.
+        if capture is not None:
+            capture.write(json.dumps(message, ensure_ascii=False, allow_nan=False) + "\n")
+            capture.flush()
         message["image_jpeg_base64"] = base64.b64encode(encode_frame(frame)).decode("ascii")
         send(message)
 
@@ -70,6 +77,10 @@ def handle_training_socket(ws, app, analyzer_factory=None, frame_factory=None, e
                         if app.test_client().get(f"/api/users/{user_id}").status_code != 200:
                             raise ValueError("用户不存在")
                         session = TrainingSession(user_id, command.get("exercise"), analyzer_factory, frame_factory, save, send_frame)
+                        if capture_path:
+                            folder = Path(capture_path)
+                            folder.mkdir(parents=True, exist_ok=True)
+                            capture = (folder / f"{session.training_id}-updates.jsonl").open("w", encoding="utf-8")
                         send({"type": "state", "state": "running", "training_id": session.training_id})
                     elif kind == "pause" and session:
                         session.pause()
@@ -79,7 +90,18 @@ def handle_training_socket(ws, app, analyzer_factory=None, frame_factory=None, e
                         send({"type": "state", "state": "running", "training_id": session.training_id})
                     elif kind == "end" and session:
                         saved = session.end()
-                        send({"type": "training_ended", "training_id": session.training_id, "session": saved})
+                        ended = {"type": "training_ended", "training_id": session.training_id, "session": saved}
+                        if capture_path:
+                            folder = Path(capture_path)
+                            report = session.analyzer.build_report(
+                                session.training_id, session.user_id,
+                                started_at=session.started_at, ended_at=session.ended_at,
+                            )
+                            for name, data in (("report", report), ("training-ended", ended), ("session", saved)):
+                                (folder / f"{session.training_id}-{name}.json").write_text(
+                                    json.dumps(data, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8"
+                                )
+                        send(ended)
                         break
                     else:
                         raise ValueError("无效的训练控制消息")
@@ -96,5 +118,7 @@ def handle_training_socket(ws, app, analyzer_factory=None, frame_factory=None, e
                     send({"type": "error", "code": "TRAINING_ERROR", "message": str(error)})
                     break
     finally:
+        if capture is not None:
+            capture.close()
         if session:
             session.disconnect()
