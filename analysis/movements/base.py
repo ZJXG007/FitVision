@@ -43,8 +43,11 @@ class MovementStateMachine(ABC):
     max_angle_jump = 45.0
     robust_low_window = 5
     min_robust_samples = 3
+    down_confirm_frames = 2
+    min_down_hold_ms = 40
     up_confirm_frames = 3
     min_up_hold_ms = 100
+    min_rep_interval_ms = 1200
 
     def __init__(self) -> None:
         self.reset()
@@ -55,9 +58,13 @@ class MovementStateMachine(ABC):
         self.last_rep_score: int | None = None
         self.rep_scores: list[int] = []
         self.rep_history: list[dict[str, Any]] = []
+        self._last_completed_at: int | None = None
         self._deepest: MovementMeasurement | None = None
         self._rep_samples: list[_RepSample] = []
         self._rep_findings: dict[str, Finding] = {}
+        self._down_confirm_count = 0
+        self._down_confirm_started_at: int | None = None
+        self._down_pending_samples: list[_RepSample] = []
         self._up_confirm_count = 0
         self._up_confirm_started_at: int | None = None
         self._timestamp: int | None = None
@@ -71,6 +78,7 @@ class MovementStateMachine(ABC):
         self._timestamp = timestamp if isinstance(timestamp, int) else None
         measurement = self._measure(pose)
         if not measurement.ready or measurement.primary_angle is None:
+            self._reset_down_confirmation()
             self._reset_up_confirmation()
             reason = measurement.reason or "关键关节未完整进入画面"
             return self._result(
@@ -90,12 +98,40 @@ class MovementStateMachine(ABC):
         result_metrics = measurement.metrics
         result_issues = [item.code for item in measurement.findings]
 
-        if self.phase == "up" and angle <= self.down_threshold:
-            self.phase = "down"
-            self._start_rep(measurement, frame_id)
-            started_down = True
+        if self.phase == "up":
+            if self._can_enter_down(measurement):
+                if self._confirm_down(measurement, frame_id):
+                    self.phase = "down"
+                    self._start_rep(
+                        measurement,
+                        frame_id,
+                        initial_samples=self._down_pending_samples,
+                    )
+                    started_down = True
+            else:
+                self._reset_down_confirmation()
         elif self.phase == "down":
             if self._confirm_up(measurement):
+                if (
+                    self._last_completed_at is not None
+                    and self._timestamp is not None
+                    and self._timestamp - self._last_completed_at
+                    < self.min_rep_interval_ms
+                ):
+                    self.phase = "up"
+                    self._deepest = None
+                    self._rep_samples = []
+                    self._rep_findings = {}
+                    self._reset_down_confirmation()
+                    self._reset_up_confirmation()
+                    return self._result(
+                        reason="",
+                        tips=[item.message for item in measurement.findings],
+                        issues=[item.code for item in measurement.findings],
+                        metrics=measurement.metrics,
+                        ready=True,
+                        score=self._live_score(measurement),
+                    )
                 robust = self._robust_rep()
                 rep_findings = {
                     item.code: item
@@ -110,6 +146,7 @@ class MovementStateMachine(ABC):
                 rep_score = self._score_rep(robust.measurement, rep_findings)
                 self.count += 1
                 rep_index = self.count
+                self._last_completed_at = self._timestamp
                 rep_tips = [item.message for item in rep_findings.values()]
                 if not rep_tips:
                     rep_tips = (
@@ -146,6 +183,7 @@ class MovementStateMachine(ABC):
                 self._deepest = None
                 self._rep_samples = []
                 self._rep_findings = {}
+                self._reset_down_confirmation()
                 self._reset_up_confirmation()
                 rep_completed = True
                 result_metrics = robust.measurement.metrics
@@ -177,16 +215,55 @@ class MovementStateMachine(ABC):
         self,
         measurement: MovementMeasurement,
         frame_id: int | None,
+        initial_samples: list[_RepSample] | None = None,
     ) -> None:
         self._deepest = measurement
-        self._rep_samples = []
+        self._rep_samples = list(initial_samples or [])
         self._rep_findings = {}
         self._reset_up_confirmation()
-        self._track_rep(measurement, frame_id)
+        if not self._rep_samples:
+            self._track_rep(measurement, frame_id)
 
     def _reset_up_confirmation(self) -> None:
         self._up_confirm_count = 0
         self._up_confirm_started_at = None
+
+    def _reset_down_confirmation(self) -> None:
+        self._down_confirm_count = 0
+        self._down_confirm_started_at = None
+        self._down_pending_samples = []
+
+    def _confirm_down(
+        self,
+        measurement: MovementMeasurement,
+        frame_id: int | None,
+    ) -> bool:
+        if self._down_confirm_count == 0:
+            self._down_confirm_started_at = self._timestamp
+        self._down_pending_samples.append(
+            _RepSample(
+                measurement=measurement,
+                frame_id=frame_id,
+                timestamp=self._timestamp,
+            )
+        )
+        self._down_confirm_count += 1
+        held_ms = (
+            self._timestamp - self._down_confirm_started_at
+            if self._timestamp is not None
+            and self._down_confirm_started_at is not None
+            else 0
+        )
+        return (
+            self._down_confirm_count >= self.down_confirm_frames
+            and held_ms >= self.min_down_hold_ms
+        )
+
+    def _can_enter_down(self, measurement: MovementMeasurement) -> bool:
+        return bool(
+            measurement.primary_angle is not None
+            and measurement.primary_angle <= self.down_threshold
+        )
 
     def _confirm_up(self, measurement: MovementMeasurement) -> bool:
         if not self._can_return_up(measurement):
@@ -211,11 +288,7 @@ class MovementStateMachine(ABC):
         measurement: MovementMeasurement,
         frame_id: int | None,
     ) -> None:
-        if (
-            measurement.ready
-            and measurement.primary_angle is not None
-            and measurement.primary_angle <= self.down_threshold
-        ):
+        if measurement.ready and self._should_track_measurement(measurement):
             self._rep_samples.append(
                 _RepSample(
                     measurement=measurement,
@@ -230,6 +303,15 @@ class MovementStateMachine(ABC):
             and measurement.primary_angle < self._deepest.primary_angle
         ):
             self._deepest = measurement
+
+    def _should_track_measurement(
+        self,
+        measurement: MovementMeasurement,
+    ) -> bool:
+        return bool(
+            measurement.primary_angle is not None
+            and measurement.primary_angle <= self.down_threshold
+        )
 
     def _robust_rep(self) -> _RobustRep:
         """Build a repetition score from a robust bottom-stage sample.

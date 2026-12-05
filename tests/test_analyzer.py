@@ -34,6 +34,7 @@ class AnalyzerIntegrationTest(unittest.TestCase):
         self.assertEqual(analyzer.movement.count, 0)
         analyzer.resume()
         analyzer.analyze(make_squat_pose(90, timestamp=1_200))
+        analyzer.analyze(make_squat_pose(90, timestamp=1_250))
         analyzer.analyze(make_squat_pose(170, timestamp=1_300))
         analyzer.analyze(make_squat_pose(170, timestamp=1_400))
         analyzer.analyze(make_squat_pose(170, timestamp=1_500))
@@ -41,13 +42,15 @@ class AnalyzerIntegrationTest(unittest.TestCase):
 
     def test_session_payload_matches_c_backend_contract(self):
         analyzer = ExerciseAnalyzer("squat")
-        for index, angle in enumerate([170, 145, 120, 90, 120, 170, 170, 170]):
+        for index, angle in enumerate(
+            [170, 145, 120, 90, 90, 90, 120, 170, 170, 170]
+        ):
             analyzer.analyze(make_squat_pose(angle, timestamp=1_000 + index * 100))
         payload = analyzer.build_session_payload(
             "run-b-001",
             7,
             started_at=1_000,
-            ended_at=1_700,
+            ended_at=1_900,
         )
         self.assertEqual(
             set(payload),
@@ -69,10 +72,10 @@ class AnalyzerIntegrationTest(unittest.TestCase):
 
     def test_report_contains_rep_metrics(self):
         analyzer = ExerciseAnalyzer("squat")
-        for index, angle in enumerate([170, 90, 170, 170, 170]):
+        for index, angle in enumerate([170, 90, 90, 170, 170, 170]):
             analyzer.analyze(make_squat_pose(angle, timestamp=1_000 + index * 100))
         report = analyzer.build_report("run-b-002", 3)
-        self.assertEqual(report["duration_ms"], 400)
+        self.assertEqual(report["duration_ms"], 500)
         self.assertEqual(len(report["reps_detail"]), 1)
         detail = report["reps_detail"][0]
         self.assertIn("knee_angle", detail["metrics"])
@@ -81,7 +84,7 @@ class AnalyzerIntegrationTest(unittest.TestCase):
         self.assertIn("depth", detail["score_components"])
         self.assertIsInstance(detail["score_penalty"], int)
         self.assertIsInstance(detail["issues"], list)
-        self.assertEqual(detail["timestamp"], 1_400)
+        self.assertEqual(detail["timestamp"], 1_500)
         self.assertEqual(detail["lowest_timestamp"], 1_100)
 
     def test_session_tips_use_completed_rep_findings_not_transient_shallow(self):

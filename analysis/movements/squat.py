@@ -19,7 +19,7 @@ from .base import MovementStateMachine
 
 class SquatAnalyzer(MovementStateMachine):
     exercise = "squat"
-    down_threshold = 110.0
+    down_threshold = 150.0
     up_threshold = 158.0
 
     def _measure(self, pose: Mapping[str, Any]) -> MovementMeasurement:
@@ -101,7 +101,7 @@ class SquatAnalyzer(MovementStateMachine):
         knee_ratio: float | None,
     ) -> list[Finding]:
         findings: list[Finding] = []
-        if 100 < primary <= 115:
+        if 100 < primary <= 150:
             findings.append(
                 Finding("SQUAT_DEPTH_SHALLOW", "下蹲深度不足，尝试让大腿接近平行地面", 12)
             )
