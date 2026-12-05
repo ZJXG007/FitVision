@@ -14,6 +14,7 @@ class PushupAnalyzer(MovementStateMachine):
     exercise = "pushup"
     down_threshold = 145.0
     up_threshold = 145.0
+    require_startup_confirmation = True
     entry_elbow_threshold = 115.0
     preferred_up_elbow_threshold = 145.0
     min_shoulder_drop_ratio = 0.65
@@ -42,12 +43,8 @@ class PushupAnalyzer(MovementStateMachine):
         angle = measurement.primary_angle
         if height is None or angle is None:
             return False
+        self._update_standing_height(measurement)
         standing = self._standing_shoulder_height
-        if angle >= self.preferred_up_elbow_threshold and height > 0:
-            if standing is None or height >= 0.88 * standing:
-                self._standing_shoulder_height = (
-                    height if standing is None else 0.95 * standing + 0.05 * height
-                )
         if standing is None:
             return angle <= 100.0
 
@@ -65,6 +62,46 @@ class PushupAnalyzer(MovementStateMachine):
             self._low_shoulder_frames = 0
             return True
         return False
+
+    def _is_reliable_startup_pose(
+        self,
+        measurement: MovementMeasurement,
+    ) -> bool:
+        angle = measurement.primary_angle
+        alignment = measurement.metrics.get("body_alignment_angle")
+        height = measurement.metrics.get("shoulder_height")
+        confidence = measurement.metrics.get("arm_confidence")
+        if (
+            angle is None
+            or angle < self.preferred_up_elbow_threshold
+            or alignment is None
+            or alignment < 155
+            or height is None
+            or height <= 0
+            or confidence is None
+            or confidence < 0.6
+        ):
+            return False
+        self._update_standing_height(measurement)
+        return True
+
+    def _update_standing_height(
+        self,
+        measurement: MovementMeasurement,
+    ) -> None:
+        height = measurement.metrics.get("shoulder_height")
+        angle = measurement.primary_angle
+        if height is None or angle is None or angle < self.preferred_up_elbow_threshold:
+            return
+        standing = self._standing_shoulder_height
+        if height > 0 and (standing is None or height >= 0.88 * standing):
+            self._standing_shoulder_height = (
+                height if standing is None else 0.95 * standing + 0.05 * height
+            )
+
+    def _after_rep_cancelled(self) -> None:
+        self._standing_shoulder_height = None
+        self._low_shoulder_frames = 0
 
     def _can_return_up(self, measurement: MovementMeasurement) -> bool:
         height = measurement.metrics.get("shoulder_height")

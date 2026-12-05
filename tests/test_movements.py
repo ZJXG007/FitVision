@@ -20,6 +20,12 @@ class MovementTest(unittest.TestCase):
         ]
         return analyzer, results
 
+    def arm_pushup(self, analyzer, start_timestamp=1_000):
+        for index in range(5):
+            analyzer.analyze(
+                make_pushup_pose(170, timestamp=start_timestamp + index * 50)
+            )
+
     def test_squat_counts_only_full_repetition(self):
         analyzer, results = self.run_sequence(
             "squat",
@@ -125,15 +131,66 @@ class MovementTest(unittest.TestCase):
 
     def test_pushup_counts_and_flags_broken_body_line(self):
         analyzer = ExerciseAnalyzer("pushup")
-        analyzer.analyze(make_pushup_pose(170, timestamp=1_000))
-        analyzer.analyze(make_pushup_pose(90, alignment=130, timestamp=1_100))
-        bottom = analyzer.analyze(make_pushup_pose(90, alignment=130, timestamp=1_150))
-        analyzer.analyze(make_pushup_pose(170, timestamp=1_200))
-        completed = analyzer.analyze(make_pushup_pose(170, timestamp=1_300))
-        completed = analyzer.analyze(make_pushup_pose(170, timestamp=1_400))
+        self.arm_pushup(analyzer)
+        analyzer.analyze(make_pushup_pose(90, alignment=130, timestamp=1_300))
+        bottom = analyzer.analyze(make_pushup_pose(90, alignment=130, timestamp=1_350))
+        analyzer.analyze(make_pushup_pose(170, timestamp=1_400))
+        analyzer.analyze(make_pushup_pose(170, timestamp=1_500))
+        completed = analyzer.analyze(make_pushup_pose(170, timestamp=1_600))
         self.assertEqual(bottom["phase"], "down")
         self.assertIn("身体未保持直线", " ".join(bottom["tips"]))
         self.assertTrue(completed["rep_completed"])
+        self.assertEqual(completed["count"], 1)
+
+    def test_pushup_setup_posture_is_not_counted_before_reliable_plank(self):
+        analyzer = ExerciseAnalyzer("pushup")
+        for index in range(7):
+            result = analyzer.analyze(
+                make_pushup_pose(70, timestamp=1_000 + index * 50)
+            )
+            self.assertEqual(result["count"], 0)
+            self.assertFalse(result["rep_completed"])
+        self.arm_pushup(analyzer, start_timestamp=1_400)
+        analyzer.analyze(make_pushup_pose(90, timestamp=1_700))
+        analyzer.analyze(make_pushup_pose(90, timestamp=1_750))
+        analyzer.analyze(make_pushup_pose(170, timestamp=1_800))
+        analyzer.analyze(make_pushup_pose(170, timestamp=1_900))
+        completed = analyzer.analyze(make_pushup_pose(170, timestamp=2_000))
+        self.assertEqual(completed["count"], 1)
+
+    def test_short_pushup_pose_loss_does_not_discard_current_rep(self):
+        analyzer = ExerciseAnalyzer("pushup")
+        self.arm_pushup(analyzer)
+        analyzer.analyze(make_pushup_pose(90, timestamp=1_300))
+        analyzer.analyze(make_pushup_pose(90, timestamp=1_350))
+        missing = make_pushup_pose(90, timestamp=1_400)
+        missing["landmarks"] = {}
+        missing_result = analyzer.analyze(missing)
+        self.assertFalse(missing_result["ready"])
+        analyzer.analyze(make_pushup_pose(170, timestamp=1_500))
+        analyzer.analyze(make_pushup_pose(170, timestamp=1_600))
+        completed = analyzer.analyze(make_pushup_pose(170, timestamp=1_700))
+        self.assertTrue(completed["rep_completed"])
+        self.assertEqual(completed["count"], 1)
+
+    def test_long_pushup_pose_loss_cancels_current_rep_and_requires_rearm(self):
+        analyzer = ExerciseAnalyzer("pushup")
+        self.arm_pushup(analyzer)
+        analyzer.analyze(make_pushup_pose(90, timestamp=1_300))
+        analyzer.analyze(make_pushup_pose(90, timestamp=1_350))
+        missing = make_pushup_pose(90, timestamp=1_400)
+        missing["landmarks"] = {}
+        analyzer.analyze(missing)
+        resumed = analyzer.analyze(make_pushup_pose(170, timestamp=2_000))
+        self.assertEqual(resumed["count"], 0)
+        self.assertFalse(resumed["rep_completed"])
+        self.assertIn("关键点丢失超过500ms", " ".join(resumed["tips"]))
+        self.arm_pushup(analyzer, start_timestamp=2_100)
+        analyzer.analyze(make_pushup_pose(90, timestamp=2_400))
+        analyzer.analyze(make_pushup_pose(90, timestamp=2_450))
+        analyzer.analyze(make_pushup_pose(170, timestamp=2_500))
+        analyzer.analyze(make_pushup_pose(170, timestamp=2_600))
+        completed = analyzer.analyze(make_pushup_pose(170, timestamp=2_700))
         self.assertEqual(completed["count"], 1)
 
     def test_pushup_uses_one_visible_body_side_as_fallback(self):

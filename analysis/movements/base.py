@@ -48,6 +48,10 @@ class MovementStateMachine(ABC):
     up_confirm_frames = 3
     min_up_hold_ms = 100
     min_rep_interval_ms = 1200
+    require_startup_confirmation = False
+    startup_confirm_frames = 5
+    min_startup_hold_ms = 150
+    max_pose_gap_ms = 500
 
     def __init__(self) -> None:
         self.reset()
@@ -59,6 +63,10 @@ class MovementStateMachine(ABC):
         self.rep_scores: list[int] = []
         self.rep_history: list[dict[str, Any]] = []
         self._last_completed_at: int | None = None
+        self._armed = not self.require_startup_confirmation
+        self._startup_confirm_count = 0
+        self._startup_confirm_started_at: int | None = None
+        self._invalid_since: int | None = None
         self._deepest: MovementMeasurement | None = None
         self._rep_samples: list[_RepSample] = []
         self._rep_findings: dict[str, Finding] = {}
@@ -78,17 +86,27 @@ class MovementStateMachine(ABC):
         self._timestamp = timestamp if isinstance(timestamp, int) else None
         measurement = self._measure(pose)
         if not measurement.ready or measurement.primary_angle is None:
+            cancelled = self._handle_pose_gap()
             self._reset_down_confirmation()
             self._reset_up_confirmation()
             reason = measurement.reason or "关键关节未完整进入画面"
+            tips = [reason]
+            issues = ["POSE_NOT_READY"]
+            if cancelled:
+                tips.append(
+                    f"关键点丢失超过{self.max_pose_gap_ms}ms，本次动作已取消，请重新进入起始姿势"
+                )
+                issues.append("REP_CANCELLED_POSE_GAP")
             return self._result(
                 reason=reason,
-                tips=[reason],
-                issues=["POSE_NOT_READY"],
+                tips=tips,
+                issues=issues,
                 metrics=measurement.metrics,
                 ready=False,
                 score=self.last_rep_score or 0,
             )
+        pose_gap_cancelled = self._handle_pose_gap()
+        self._invalid_since = None
 
         rep_completed = False
         rep_score: int | None = None
@@ -99,7 +117,9 @@ class MovementStateMachine(ABC):
         result_issues = [item.code for item in measurement.findings]
 
         if self.phase == "up":
-            if self._can_enter_down(measurement):
+            if not self._armed:
+                self._update_startup_confirmation(measurement)
+            elif self._can_enter_down(measurement):
                 if self._confirm_down(measurement, frame_id):
                     self.phase = "down"
                     self._start_rep(
@@ -198,6 +218,14 @@ class MovementStateMachine(ABC):
         else:
             tips = [item.message for item in measurement.findings]
             score = self._live_score(measurement)
+        if pose_gap_cancelled:
+            tips.append(
+                f"关键点丢失超过{self.max_pose_gap_ms}ms，本次动作已取消，请重新进入起始姿势"
+            )
+            result_issues = [
+                *result_issues,
+                "REP_CANCELLED_POSE_GAP",
+            ]
 
         return self._result(
             reason="",
@@ -227,6 +255,64 @@ class MovementStateMachine(ABC):
     def _reset_up_confirmation(self) -> None:
         self._up_confirm_count = 0
         self._up_confirm_started_at = None
+
+    def _reset_startup_confirmation(self) -> None:
+        self._startup_confirm_count = 0
+        self._startup_confirm_started_at = None
+
+    def _is_reliable_startup_pose(
+        self,
+        measurement: MovementMeasurement,
+    ) -> bool:
+        return self._can_return_up(measurement)
+
+    def _update_startup_confirmation(
+        self,
+        measurement: MovementMeasurement,
+    ) -> bool:
+        if not self._is_reliable_startup_pose(measurement):
+            self._reset_startup_confirmation()
+            return False
+        if self._startup_confirm_count == 0:
+            self._startup_confirm_started_at = self._timestamp
+        self._startup_confirm_count += 1
+        held_ms = (
+            self._timestamp - self._startup_confirm_started_at
+            if self._timestamp is not None
+            and self._startup_confirm_started_at is not None
+            else 0
+        )
+        if (
+            self._startup_confirm_count >= self.startup_confirm_frames
+            and held_ms >= self.min_startup_hold_ms
+        ):
+            self._armed = True
+            self._reset_startup_confirmation()
+            return True
+        return False
+
+    def _handle_pose_gap(self) -> bool:
+        if self.phase != "down" or self._timestamp is None:
+            return False
+        if self._invalid_since is None:
+            self._invalid_since = self._timestamp
+            return False
+        if self._timestamp - self._invalid_since < self.max_pose_gap_ms:
+            return False
+
+        self.phase = "up"
+        self._deepest = None
+        self._rep_samples = []
+        self._rep_findings = {}
+        self._reset_down_confirmation()
+        self._reset_up_confirmation()
+        self._reset_startup_confirmation()
+        self._armed = not self.require_startup_confirmation
+        self._after_rep_cancelled()
+        return True
+
+    def _after_rep_cancelled(self) -> None:
+        """Hook for exercise-specific state that must be recalibrated."""
 
     def _reset_down_confirmation(self) -> None:
         self._down_confirm_count = 0

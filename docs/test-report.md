@@ -25,7 +25,7 @@ python -m unittest discover -s tests -v
 
 ## 实测结果
 
-2026-12-05 在当前工作区执行，**27 项测试全部通过**；
+2026-12-05 在当前工作区执行，**30 项测试全部通过**；
 `compileall` 语法检查通过：
 
 ```text
@@ -48,8 +48,11 @@ test_partial_squat_is_not_counted ... ok
 test_pushup_counts_and_flags_broken_body_line ... ok
 test_pushup_metrics_include_height_and_arm_quality ... ok
 test_pushup_shoulder_drop_relaxes_entry_and_recovery_thresholds ... ok
+test_pushup_setup_posture_is_not_counted_before_reliable_plank ... ok
 test_pushup_uses_more_reliable_arm_for_counting ... ok
 test_pushup_uses_one_visible_body_side_as_fallback ... ok
+test_short_pushup_pose_loss_does_not_discard_current_rep ... ok
+test_long_pushup_pose_loss_cancels_current_rep_and_requires_rearm ... ok
 test_rapid_rebound_within_one_point_two_seconds_counts_once ... ok
 test_reached_depth_does_not_keep_transient_shallow_tip ... ok
 test_squat_correction_for_forward_lean ... ok
@@ -57,7 +60,7 @@ test_squat_counts_only_full_repetition ... ok
 test_sustained_overdeep_squat_has_consistent_correction ... ok
 test_two_frame_shallow_squat_is_counted_for_feedback ... ok
 
-Ran 27 tests
+Ran 30 tests
 OK
 compileall: OK
 ```
@@ -93,6 +96,17 @@ compileall: OK
 俯卧撑本轮完成了合成姿态、可信手臂选择、肩部高度下降与恢复的自动化测试。
 仍需使用下一次真机逐帧日志验证：`elbow_angle`、
 `body_alignment_angle`、`shoulder_height`、`phase`、`rep_completed`。
+
+使用 ID=11 的 7227 帧日志重放当前代码：
+
+```text
+原始记录：6 次，61 分
+重放结果：4 次，70 分
+有效完成帧：298、382、457、540
+帧 93 准备动作未计数
+帧 668 检测到超过 500ms 关键点丢失，取消帧 635 开始的候选动作
+帧 752 离开姿势后的恢复未计数
+```
 
 `build_session_payload()` 的字段和类型已逐项对齐 C 的
 `POST /api/sessions` 校验：`training_id` 非空字符串、`user_id` 正整数、

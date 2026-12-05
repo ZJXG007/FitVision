@@ -619,7 +619,7 @@ python -m demos.demo_synthetic --exercise pushup
 python -m demos.demo_synthetic --exercise lunge
 ```
 
-当前自动化测试结果：27 项全部通过。
+当前自动化测试结果：30 项全部通过。
 
 ## 13. 已知边界和注意事项
 
@@ -641,7 +641,7 @@ python -m demos.demo_synthetic --exercise lunge
 3. 不得删除现有的 `phase/count/score/tips`；这些是 C/D 已使用的稳定字段。
 4. 新增错误代码时必须补充中文 `tips`，前端不能依赖代码顺序。
 5. 修改数据库字段时必须同步修改 C 的 `POST /api/sessions` 校验和本文档。
-6. 接口变更后重新执行 27 项测试和三种合成动作演示。
+6. 接口变更后重新执行 30 项测试和三种合成动作演示。
 
 ## 15. 文件索引
 

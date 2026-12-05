@@ -100,6 +100,10 @@ analyzer.reset()                       # 清空次数、分数和逐次动作明
 - `shoulder_height`：肩到手腕的归一化垂直高度；
 - `shoulder_height_ratio`：相对支撑状态参考高度的比例。
 
+俯卧撑在训练开始后需要连续 5 帧可靠撑起姿势才会启用计数。下放期间关键点
+连续丢失超过 500ms 会返回 `REP_CANCELLED_POSE_GAP`，取消当前动作；恢复后
+必须重新完成撑起确认。
+
 ## 3. B→C 训练汇总
 
 ```python
