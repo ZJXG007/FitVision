@@ -22,6 +22,8 @@ class MovementMeasurement:
     ready: bool
     reason: str = ""
     primary_angle: float | None = None
+    primary_metric: str = "angle"
     metrics: dict[str, Any] = field(default_factory=dict)
     findings: tuple[Finding, ...] = ()
     quality_score: float = 0.0
+    score_components: dict[str, float] = field(default_factory=dict)

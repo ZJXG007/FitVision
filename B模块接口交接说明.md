@@ -279,9 +279,17 @@ analyzer.reset()
   "left_elbow_angle": 87.0,
   "right_elbow_angle": 89.0,
   "elbow_difference": 2.0,
-  "body_alignment_angle": 172.0
+  "body_alignment_angle": 172.0,
+  "reliable_arm": "left",
+  "arm_confidence": 0.96,
+  "shoulder_height": 0.12,
+  "shoulder_height_ratio": 0.71
 }
 ```
+
+俯卧撑计数不再只依赖肘角。下放允许可信侧肘角≤115°且肩高降至参考值的
+85%以下，或肩高≤65%连续3帧；撑起允许可信侧肘角≥145°或肩高恢复至88%。
+评分仍使用严格的80°–95°肘角区间。
 
 弓步：
 
@@ -301,7 +309,9 @@ analyzer.reset()
 | 错误代码 | 中文含义 |
 | --- | --- |
 | `POSE_NOT_READY` | 动作所需关节不完整 |
+| `POSE_DATA_INSUFFICIENT` | 低位阶段有效帧不足，需要调整取景 |
 | `SQUAT_DEPTH_SHALLOW` | 深蹲深度不足 |
+| `SQUAT_DEPTH_EXCESSIVE` | 下蹲过深 |
 | `SQUAT_ASYMMETRY` | 双腿屈曲不一致 |
 | `SQUAT_BACK_LEAN` | 背部前倾明显 |
 | `SQUAT_BACK_LEAN_MILD` | 上身略前倾 |
@@ -429,9 +439,10 @@ Content-Type: application/json
 
 综合评分规则：
 
-1. 有有效动作时，取每次动作得分的平均值。
+1. 有有效动作时，取每次稳健动作得分的平均值，并四舍五入到整数。
 2. 没有完成动作时，取有效分析帧的平均分。
-3. `tips` 最多返回三条，按训练中出现频率排序。
+3. `tips` 只汇总已完成动作的稳健评价，最多返回三条，不收集站起和下降途中
+   的瞬时提示。
 4. 没有错误时返回鼓励语；没有有效动作时提示调整位置后重试。
 
 `started_at/ended_at` 可以省略，此时使用 B 记录的首帧和最后一帧时间；但正式
@@ -468,15 +479,33 @@ report = analyzer.build_report(
     "index": 1,
     "timestamp": 1733100012000,
     "score": 88,
+    "score_penalty": 12,
     "lowest_angle": 93.5,
+    "lowest_frame_id": 256,
+    "lowest_timestamp": 1733100011980,
     "metrics": {
       "knee_angle": 93.5,
       "torso_lean_degrees": 12.4
     },
-    "tips": []
+    "score_components": {
+      "depth": 100.0,
+      "posture": 84.0,
+      "symmetry": 95.0,
+      "knee_tracking": 100.0
+    },
+    "issues": [],
+    "tips": [],
+    "filtered_jump_count": 0,
+    "valid_depth_frames": 4,
+    "data_reliable": true
   }
 ]
 ```
+
+`reps_detail` 的评分规则：先过滤单帧角度突跳，再取最低阶段最多 5 帧的中位数。
+`score_penalty` 为 `100 - score`；`score_components` 和 `issues` 与稳健指标
+使用同一份数据。`valid_depth_frames` 表示用于稳健评估的低位有效帧数，
+少于 3 帧时 `data_reliable=false`，并给出 `POSE_DATA_INSUFFICIENT`。
 
 只有 `build_session_payload()` 的字段应直接用于 `POST /api/sessions`；
 `build_report()` 用于 B 测试报告、训练结果页和 D 的图表数据，不应原样写入
@@ -590,7 +619,7 @@ python -m demos.demo_synthetic --exercise pushup
 python -m demos.demo_synthetic --exercise lunge
 ```
 
-当前自动化测试结果：17 项全部通过。
+当前自动化测试结果：30 项全部通过。
 
 ## 13. 已知边界和注意事项
 
@@ -612,7 +641,7 @@ python -m demos.demo_synthetic --exercise lunge
 3. 不得删除现有的 `phase/count/score/tips`；这些是 C/D 已使用的稳定字段。
 4. 新增错误代码时必须补充中文 `tips`，前端不能依赖代码顺序。
 5. 修改数据库字段时必须同步修改 C 的 `POST /api/sessions` 校验和本文档。
-6. 接口变更后重新执行 17 项测试和三种合成动作演示。
+6. 接口变更后重新执行 30 项测试和三种合成动作演示。
 
 ## 15. 文件索引
 

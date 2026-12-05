@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Mapping
 from typing import Any
@@ -84,7 +85,7 @@ class ExerciseAnalyzer:
             self.started_at = timestamp
         self.last_timestamp = timestamp
 
-        result = self.movement.process(pose)
+        result = self.movement.process(pose, frame_id=self.frame_count)
         result["frame_id"] = self.frame_count
         result["timestamp"] = timestamp
         result["paused"] = False
@@ -128,17 +129,33 @@ class ExerciseAnalyzer:
             raise ValueError("started_at/ended_at must be integer milliseconds and end >= start")
 
         if self.movement.rep_scores:
-            score = int(round(sum(self.movement.rep_scores) / len(self.movement.rep_scores)))
+            score = math.floor(
+                sum(self.movement.rep_scores) / len(self.movement.rep_scores) + 0.5
+            )
         elif self._frame_score_count:
-            score = int(round(self._frame_score_total / self._frame_score_count))
+            score = math.floor(
+                self._frame_score_total / self._frame_score_count + 0.5
+            )
         else:
             score = 0
 
-        tips = [message for message, _count in self._tip_counts.most_common(3)]
-        if not tips and self.movement.count:
-            tips = ["动作完成稳定，继续保持"]
-        elif not tips:
-            tips = ["本组未完成有效重复，请调整位置后重试"]
+        if self.movement.rep_history:
+            rep_tip_counts: Counter[str] = Counter()
+            for record in self.movement.rep_history:
+                for tip in record["tips"]:
+                    if tip != "动作完成标准，继续保持":
+                        rep_tip_counts[tip] += 1
+            tips = [
+                message for message, _count in rep_tip_counts.most_common(3)
+            ]
+            if not tips:
+                tips = ["动作完成稳定，继续保持"]
+        else:
+            tips = [
+                message for message, _count in self._tip_counts.most_common(3)
+            ]
+            if not tips:
+                tips = ["本组未完成有效重复，请调整位置后重试"]
 
         return {
             "training_id": training_id.strip(),
