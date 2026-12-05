@@ -1,7 +1,14 @@
 import unittest
 
 from analysis import ExerciseAnalyzer, classify_exercise
-from tests.helpers import make_lunge_pose, make_pushup_pose, make_squat_pose
+from analysis.models import MovementMeasurement
+from analysis.movements.pushup import PushupAnalyzer
+from tests.helpers import (
+    make_lunge_pose,
+    make_pushup_pose,
+    make_squat_pose,
+    set_joint_angle,
+)
 
 
 class MovementTest(unittest.TestCase):
@@ -15,7 +22,9 @@ class MovementTest(unittest.TestCase):
 
     def test_squat_counts_only_full_repetition(self):
         analyzer, results = self.run_sequence(
-            "squat", make_squat_pose, [170, 145, 120, 90, 120, 170, 170, 170]
+            "squat",
+            make_squat_pose,
+            [170, 145, 120, 90, 90, 90, 120, 170, 170, 170],
         )
         self.assertEqual(analyzer.movement.count, 1)
         self.assertTrue(results[-1]["rep_completed"])
@@ -38,15 +47,36 @@ class MovementTest(unittest.TestCase):
                     point["y"] = ankle_y + scale * (point["y"] - ankle_y)
             return analyzer.analyze(pose)
 
-        scales = [1, 0.5, 1] + [0.5, 0.5, 0.5, 1, 1, 1] * 3
-        results = [analyze(scale, 1_000 + i * 100) for i, scale in enumerate(scales)]
+        scales = [1, 0.5, 1] + [0.5, 0.5, 0.5, 0.5, 1, 1, 1] * 3
+        results = [analyze(scale, 1_000 + i * 500) for i, scale in enumerate(scales)]
         self.assertEqual([r["count"] for r in results if r["rep_completed"]], [1, 2, 3])
+    def test_two_frame_shallow_squat_is_counted_for_feedback(self):
+        analyzer, results = self.run_sequence(
+            "squat",
+            make_squat_pose,
+            [170, 145, 145, 145, 170, 170, 170],
+        )
+        self.assertEqual(analyzer.movement.count, 1)
+        self.assertTrue(results[-1]["rep_completed"])
+        self.assertIn("SQUAT_DEPTH_SHALLOW", analyzer.movement.rep_history[0]["issues"])
 
     def test_brief_up_spike_does_not_create_duplicate_count(self):
         analyzer, results = self.run_sequence(
             "squat",
             make_squat_pose,
-            [170, 90, 160, 90, 170, 170, 170],
+            [170, 90, 90, 160, 90, 90, 170, 170, 170],
+        )
+        self.assertEqual(analyzer.movement.count, 1)
+        self.assertEqual(sum(result["rep_completed"] for result in results), 1)
+
+    def test_rapid_rebound_within_one_point_two_seconds_counts_once(self):
+        analyzer, results = self.run_sequence(
+            "squat",
+            make_squat_pose,
+            [
+                170, 90, 90, 170, 170, 170,
+                90, 90, 170, 170, 170,
+            ],
         )
         self.assertEqual(analyzer.movement.count, 1)
         self.assertEqual(sum(result["rep_completed"] for result in results), 1)
@@ -55,6 +85,7 @@ class MovementTest(unittest.TestCase):
         analyzer = ExerciseAnalyzer("squat")
         analyzer.analyze(make_squat_pose(170, timestamp=1_000))
         analyzer.analyze(make_squat_pose(90, timestamp=1_100))
+        analyzer.analyze(make_squat_pose(90, timestamp=1_150))
         dropped = make_squat_pose(90, timestamp=1_200)
         dropped["landmarks"]["right_ankle"]["valid"] = False
         dropped_result = analyzer.analyze(dropped)
@@ -67,7 +98,7 @@ class MovementTest(unittest.TestCase):
         self.assertEqual(completed["count"], 1)
         record = analyzer.movement.rep_history[0]
         self.assertFalse(record["data_reliable"])
-        self.assertEqual(record["valid_depth_frames"], 1)
+        self.assertEqual(record["valid_depth_frames"], 2)
         self.assertIn("调整取景", " ".join(completed["tips"]))
 
     def test_reached_depth_does_not_keep_transient_shallow_tip(self):
@@ -102,14 +133,16 @@ class MovementTest(unittest.TestCase):
 
     def test_squat_correction_for_forward_lean(self):
         analyzer = ExerciseAnalyzer("squat")
-        result = analyzer.analyze(make_squat_pose(90, torso_lean=45))
+        analyzer.analyze(make_squat_pose(90, torso_lean=45, timestamp=1_000))
+        result = analyzer.analyze(make_squat_pose(90, torso_lean=45, timestamp=1_100))
         self.assertEqual(result["phase"], "down")
         self.assertIn("背部前倾明显", " ".join(result["tips"]))
 
     def test_pushup_counts_and_flags_broken_body_line(self):
         analyzer = ExerciseAnalyzer("pushup")
         analyzer.analyze(make_pushup_pose(170, timestamp=1_000))
-        bottom = analyzer.analyze(make_pushup_pose(90, alignment=130, timestamp=1_100))
+        analyzer.analyze(make_pushup_pose(90, alignment=130, timestamp=1_100))
+        bottom = analyzer.analyze(make_pushup_pose(90, alignment=130, timestamp=1_150))
         analyzer.analyze(make_pushup_pose(170, timestamp=1_200))
         completed = analyzer.analyze(make_pushup_pose(170, timestamp=1_300))
         completed = analyzer.analyze(make_pushup_pose(170, timestamp=1_400))
@@ -126,10 +159,60 @@ class MovementTest(unittest.TestCase):
         self.assertTrue(result["ready"])
         self.assertIsNotNone(result["metrics"]["body_alignment_angle"])
 
+    def test_pushup_uses_more_reliable_arm_for_counting(self):
+        pose = make_pushup_pose(90)
+        set_joint_angle(
+            pose,
+            "left_shoulder",
+            "left_elbow",
+            "left_wrist",
+            160,
+            0.40,
+            0.62,
+        )
+        for joint in ("shoulder", "elbow", "wrist"):
+            pose["landmarks"][f"left_{joint}"]["visibility"] = 0.98
+            pose["landmarks"][f"right_{joint}"]["visibility"] = 0.61
+        result = ExerciseAnalyzer("pushup").analyze(pose)
+        self.assertEqual(result["metrics"]["reliable_arm"], "left")
+        self.assertGreater(result["metrics"]["elbow_angle"], 150)
+
+    def test_pushup_shoulder_drop_relaxes_entry_and_recovery_thresholds(self):
+        analyzer = PushupAnalyzer()
+        standing = MovementMeasurement(
+            ready=True,
+            primary_angle=160,
+            primary_metric="elbow_angle",
+            metrics={"shoulder_height": 0.10},
+        )
+        self.assertFalse(analyzer._can_enter_down(standing))
+
+        shallow_drop = MovementMeasurement(
+            ready=True,
+            primary_angle=110,
+            primary_metric="elbow_angle",
+            metrics={"shoulder_height": 0.08},
+        )
+        self.assertTrue(analyzer._can_enter_down(shallow_drop))
+
+        recovered = MovementMeasurement(
+            ready=True,
+            primary_angle=147,
+            primary_metric="elbow_angle",
+            metrics={"shoulder_height": 0.05},
+        )
+        self.assertTrue(analyzer._can_return_up(recovered))
+
+    def test_pushup_metrics_include_height_and_arm_quality(self):
+        result = ExerciseAnalyzer("pushup").analyze(make_pushup_pose(170))
+        for key in ("shoulder_height", "shoulder_height_ratio", "reliable_arm", "arm_confidence"):
+            self.assertIn(key, result["metrics"])
+
     def test_lunge_requires_both_legs_to_return_up(self):
         analyzer = ExerciseAnalyzer("lunge")
         analyzer.analyze(make_lunge_pose(170, 170, timestamp=1_000))
         analyzer.analyze(make_lunge_pose(90, 95, timestamp=1_100))
+        analyzer.analyze(make_lunge_pose(90, 95, timestamp=1_150))
         unfinished = analyzer.analyze(make_lunge_pose(170, 120, timestamp=1_200))
         analyzer.analyze(make_lunge_pose(170, 170, timestamp=1_300))
         analyzer.analyze(make_lunge_pose(170, 170, timestamp=1_400))

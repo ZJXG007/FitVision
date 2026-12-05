@@ -279,9 +279,17 @@ analyzer.reset()
   "left_elbow_angle": 87.0,
   "right_elbow_angle": 89.0,
   "elbow_difference": 2.0,
-  "body_alignment_angle": 172.0
+  "body_alignment_angle": 172.0,
+  "reliable_arm": "left",
+  "arm_confidence": 0.96,
+  "shoulder_height": 0.12,
+  "shoulder_height_ratio": 0.71
 }
 ```
+
+俯卧撑计数不再只依赖肘角。下放允许可信侧肘角≤115°且肩高降至参考值的
+85%以下，或肩高≤65%连续3帧；撑起允许可信侧肘角≥145°或肩高恢复至88%。
+评分仍使用严格的80°–95°肘角区间。
 
 弓步：
 
@@ -611,7 +619,7 @@ python -m demos.demo_synthetic --exercise pushup
 python -m demos.demo_synthetic --exercise lunge
 ```
 
-当前自动化测试结果：22 项全部通过。
+当前自动化测试结果：27 项全部通过。
 
 ## 13. 已知边界和注意事项
 
@@ -633,7 +641,7 @@ python -m demos.demo_synthetic --exercise lunge
 3. 不得删除现有的 `phase/count/score/tips`；这些是 C/D 已使用的稳定字段。
 4. 新增错误代码时必须补充中文 `tips`，前端不能依赖代码顺序。
 5. 修改数据库字段时必须同步修改 C 的 `POST /api/sessions` 校验和本文档。
-6. 接口变更后重新执行 22 项测试和三种合成动作演示。
+6. 接口变更后重新执行 27 项测试和三种合成动作演示。
 
 ## 15. 文件索引
 

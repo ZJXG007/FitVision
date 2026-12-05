@@ -25,7 +25,7 @@ python -m unittest discover -s tests -v
 
 ## 实测结果
 
-2026-12-04 在当前工作区执行，**22 项测试全部通过**；
+2026-12-05 在当前工作区执行，**27 项测试全部通过**；
 `compileall` 语法检查通过：
 
 ```text
@@ -46,13 +46,18 @@ test_keypoint_dropout_requires_reliable_up_confirmation ... ok
 test_lunge_requires_both_legs_to_return_up ... ok
 test_partial_squat_is_not_counted ... ok
 test_pushup_counts_and_flags_broken_body_line ... ok
+test_pushup_metrics_include_height_and_arm_quality ... ok
+test_pushup_shoulder_drop_relaxes_entry_and_recovery_thresholds ... ok
+test_pushup_uses_more_reliable_arm_for_counting ... ok
 test_pushup_uses_one_visible_body_side_as_fallback ... ok
+test_rapid_rebound_within_one_point_two_seconds_counts_once ... ok
 test_reached_depth_does_not_keep_transient_shallow_tip ... ok
 test_squat_correction_for_forward_lean ... ok
 test_squat_counts_only_full_repetition ... ok
 test_sustained_overdeep_squat_has_consistent_correction ... ok
+test_two_frame_shallow_squat_is_counted_for_feedback ... ok
 
-Ran 22 tests
+Ran 27 tests
 OK
 compileall: OK
 ```
@@ -73,6 +78,21 @@ compileall: OK
 `score_components`、`score_penalty`、`issues` 和
 `filtered_jump_count`、`valid_depth_frames`、`data_reliable`，
 可直接用于录像复盘。
+
+第二段漏计日志共 2616 帧，人工确认实际完成 4 次深蹲。调整入口阈值和动作
+间隔后的重放结果：
+
+```text
+候选低位动作：6 个
+最终计数：4 次
+计数帧：324、407、506、805
+```
+
+其中两组快速回弹间隔小于 1.2 秒，已被合并为同一次动作。
+
+俯卧撑本轮完成了合成姿态、可信手臂选择、肩部高度下降与恢复的自动化测试。
+仍需使用下一次真机逐帧日志验证：`elbow_angle`、
+`body_alignment_angle`、`shoulder_height`、`phase`、`rep_completed`。
 
 `build_session_payload()` 的字段和类型已逐项对齐 C 的
 `POST /api/sessions` 校验：`training_id` 非空字符串、`user_id` 正整数、

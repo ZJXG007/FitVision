@@ -92,6 +92,13 @@ analyzer.reset()                       # 清空次数、分数和逐次动作明
 
 动作完成还要求连续 3 帧、至少 100ms 的可靠站起确认。低位有效帧少于 3 帧时
 会返回 `POSE_DATA_INSUFFICIENT` 并提示调整取景，但已确认的动作次数仍保留。
+两次有效计数至少间隔 1.2 秒，较快的回弹不会重复增加 `count`。
+俯卧撑的 `metrics` 额外提供：
+
+- `reliable_arm`：用于计数的主手臂；
+- `arm_confidence`：该手臂肩、肘、腕的最低可见度；
+- `shoulder_height`：肩到手腕的归一化垂直高度；
+- `shoulder_height_ratio`：相对支撑状态参考高度的比例。
 
 ## 3. B→C 训练汇总
 
